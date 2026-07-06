@@ -71,11 +71,6 @@ export interface PutUpdateInfoRequest {
   content: UpdateInfoContent
 }
 
-export interface BranchesResult {
-  branches: string[]
-  default: string
-}
-
 export interface StatusResult {
   hasChanges: boolean
 }
@@ -88,19 +83,8 @@ export interface PublishResult {
   success: boolean
 }
 
-export interface ValidateIssue {
-  type: string
-  target?: string
-  file?: string
-  device?: string
-  variant?: string
-  expected?: string
-  actual?: string
-}
-
 export interface ValidateResult {
   ok: boolean
-  issues?: ValidateIssue[]
 }
 
 // Canonical language list (order matters), from the product spec.

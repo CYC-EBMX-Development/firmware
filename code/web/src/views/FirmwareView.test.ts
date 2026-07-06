@@ -12,6 +12,18 @@ const mockToast = {
   info: vi.fn(),
 }
 
+const mockStatus = vi.fn()
+const mockValidate = vi.fn()
+const mockPublish = vi.fn()
+
+vi.mock('@/api', () => ({
+  api: {
+    status: (...args: unknown[]) => mockStatus(...args),
+    validate: (...args: unknown[]) => mockValidate(...args),
+    publish: (...args: unknown[]) => mockPublish(...args),
+  },
+}))
+
 const firmwareRef = ref({
   DEV: {
     Normal: {
@@ -66,6 +78,12 @@ describe('FirmwareView delete flow', () => {
     mockToast.success.mockReset()
     mockToast.error.mockReset()
     mockToast.info.mockReset()
+    mockStatus.mockReset()
+    mockValidate.mockReset()
+    mockPublish.mockReset()
+    mockStatus.mockResolvedValue({ hasChanges: false })
+    mockValidate.mockResolvedValue({ ok: true })
+    mockPublish.mockResolvedValue({ success: true })
     firmwareRef.value = {
       DEV: {
         Normal: {
@@ -184,5 +202,104 @@ describe('FirmwareView delete flow', () => {
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('确认删除条目')
+  })
+})
+
+describe('FirmwareView publish flow', () => {
+  beforeEach(() => {
+    mockToast.success.mockReset()
+    mockToast.error.mockReset()
+    mockToast.info.mockReset()
+    mockStatus.mockReset()
+    mockValidate.mockReset()
+    mockPublish.mockReset()
+    mockLoad.mockReset()
+    mockValidate.mockResolvedValue({ ok: true })
+    mockPublish.mockResolvedValue({ success: true })
+    loadingRef.value = false
+    loadedRef.value = true
+  })
+
+  function mountView() {
+    return mount(FirmwareView, {
+      global: {
+        stubs: {
+          EntryEditorModal: true,
+        },
+      },
+    })
+  }
+
+  function publishButton(wrapper: ReturnType<typeof mountView>) {
+    return wrapper.findAll('button').find((b) => ['发布', '无改动', '发布中…'].includes(b.text()))
+  }
+
+  it('disables the publish button when there are no changes', async () => {
+    mockStatus.mockResolvedValue({ hasChanges: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const btn = publishButton(wrapper)
+    expect(btn).toBeTruthy()
+    expect(btn!.text()).toBe('无改动')
+    expect(btn!.attributes('disabled')).toBeDefined()
+  })
+
+  it('validates then opens the confirm dialog and publishes successfully', async () => {
+    mockStatus.mockResolvedValueOnce({ hasChanges: true }).mockResolvedValue({ hasChanges: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const btn = publishButton(wrapper)
+    expect(btn!.text()).toBe('发布')
+    await btn!.trigger('click')
+    await flushPromises()
+
+    expect(mockValidate).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('确认发布到线上')
+
+    const confirmBtn = wrapper.findAll('button').find((b) => b.text() === '确认发布')
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockPublish).toHaveBeenCalledTimes(1)
+    expect(mockToast.success).toHaveBeenCalledWith('发布成功')
+    expect(wrapper.text()).not.toContain('确认发布到线上')
+  })
+
+  it('blocks publishing when the consistency check fails', async () => {
+    mockStatus.mockResolvedValue({ hasChanges: true })
+    mockValidate.mockResolvedValue({ ok: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await publishButton(wrapper)!.trigger('click')
+    await flushPromises()
+
+    expect(mockValidate).toHaveBeenCalledTimes(1)
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(mockToast.error).toHaveBeenCalledWith('固件检查未通过，暂不可发布')
+    expect(wrapper.text()).not.toContain('确认发布到线上')
+  })
+
+  it('shows a failure toast and keeps the dialog when publish fails', async () => {
+    mockStatus.mockResolvedValue({ hasChanges: true })
+    mockPublish.mockRejectedValue(new ApiError(400, '发布失败'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await publishButton(wrapper)!.trigger('click')
+    await flushPromises()
+
+    const confirmBtn = wrapper.findAll('button').find((b) => b.text() === '确认发布')
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockToast.error).toHaveBeenCalledWith('发布失败')
+    expect(wrapper.text()).toContain('确认发布到线上')
   })
 })

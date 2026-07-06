@@ -1,6 +1,5 @@
 import { apiGet, apiSend, apiUpload } from './client'
 import type {
-  BranchesResult,
   DeleteEntryRequest,
   DeleteEntryResult,
   FirmwareResult,
@@ -41,7 +40,6 @@ export const api = {
     apiSend<{ file: string }>('PUT', '/api/updateinfo', req),
 
   // Publish
-  branches: () => apiGet<BranchesResult>('/api/branches'),
   status: () => apiGet<StatusResult>('/api/status'),
   publish: (req: PublishRequest) => apiSend<PublishResult>('POST', '/api/publish', req),
   validate: () => apiSend<ValidateResult>('POST', '/api/validate'),

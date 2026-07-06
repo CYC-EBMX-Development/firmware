@@ -24,7 +24,6 @@ async function logout() {
       <div class="brand">固件管理平台</div>
       <nav class="nav">
         <RouterLink :to="{ name: 'firmware' }">固件管理</RouterLink>
-        <RouterLink :to="{ name: 'publish' }">发布</RouterLink>
       </nav>
       <div class="spacer"></div>
       <span class="muted user">{{ auth.username }}</span>

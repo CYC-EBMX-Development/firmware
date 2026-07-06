@@ -19,11 +19,6 @@ const router = createRouter({
           name: 'firmware',
           component: () => import('@/views/FirmwareView.vue'),
         },
-        {
-          path: 'publish',
-          name: 'publish',
-          component: () => import('@/views/PublishView.vue'),
-        },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },

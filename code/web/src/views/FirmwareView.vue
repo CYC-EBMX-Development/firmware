@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useFirmwareStore } from '@/stores/firmware'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
+import { api } from '@/api'
 import EntryEditorModal from '@/components/EntryEditorModal.vue'
 import BaseModal from '@/components/BaseModal.vue'
 import type { FirmwareEntry } from '@/api/types'
@@ -21,8 +22,14 @@ const editor = ref<{
 const confirmDelete = ref<{ device: string; variant: string } | null>(null)
 const deleting = ref(false)
 
+const hasChanges = ref(false)
+const checkingPublish = ref(false)
+const confirmPublish = ref(false)
+const publishing = ref(false)
+
 onMounted(async () => {
   if (!store.loaded) await reload()
+  await refreshPublishStatus()
 })
 
 async function reload() {
@@ -30,6 +37,52 @@ async function reload() {
     await store.load()
   } catch (e) {
     toast.error(e instanceof ApiError ? e.message : '加载固件列表失败')
+  }
+}
+
+async function refreshPublishStatus() {
+  checkingPublish.value = true
+  try {
+    const res = await api.status()
+    hasChanges.value = res.hasChanges
+  } catch {
+    hasChanges.value = false
+  } finally {
+    checkingPublish.value = false
+  }
+}
+
+async function openPublish() {
+  if (publishing.value) return
+  if (!hasChanges.value) {
+    toast.info('没有可发布的改动')
+    return
+  }
+  try {
+    const res = await api.validate()
+    if (!res.ok) {
+      toast.error('固件检查未通过，暂不可发布')
+      return
+    }
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : '发布检查失败')
+    return
+  }
+  confirmPublish.value = true
+}
+
+async function doPublish() {
+  if (publishing.value) return
+  publishing.value = true
+  try {
+    await api.publish({})
+    toast.success('发布成功')
+    confirmPublish.value = false
+    await refreshPublishStatus()
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : '发布失败')
+  } finally {
+    publishing.value = false
   }
 }
 
@@ -64,7 +117,8 @@ function openEdit(device: string, variant: string, entry: FirmwareEntry) {
 
 function onSaved() {
   editor.value = null
-  toast.info('已更新本地列表；记得到「发布」页提交到分支')
+  toast.info('已更新本地列表；可用工具栏「发布」按钮提交到线上')
+  refreshPublishStatus()
 }
 
 async function doDelete() {
@@ -78,6 +132,7 @@ async function doDelete() {
       toast.success('已删除条目（无独占关联文件需删除）')
     }
     confirmDelete.value = null
+    await refreshPublishStatus()
   } catch (e) {
     toast.error(e instanceof ApiError ? e.message : '删除失败')
   } finally {
@@ -95,6 +150,13 @@ async function doDelete() {
       <input v-model="search" class="search" placeholder="搜索设备 / 变体 / 文件名" />
       <button class="ghost" @click="reload">刷新</button>
       <button class="primary" @click="openCreate">+ 新增条目</button>
+      <button
+        class="primary publish-btn"
+        :disabled="publishing || checkingPublish || !hasChanges"
+        @click="openPublish"
+      >
+        {{ publishing ? '发布中…' : hasChanges ? '发布' : '无改动' }}
+      </button>
     </div>
 
     <div v-if="store.loading" class="empty muted">加载中…</div>
@@ -168,6 +230,22 @@ async function doDelete() {
         </button>
       </template>
     </BaseModal>
+
+    <BaseModal
+      v-if="confirmPublish"
+      title="确认发布到线上"
+      :close-on-overlay="false"
+      @close="confirmPublish = false"
+    >
+      <p>确定要发布当前固件改动吗？</p>
+      <p class="muted">发布后固件更新将同步到线上，请确认内容无误。</p>
+      <template #footer>
+        <button class="ghost" @click="confirmPublish = false">取消</button>
+        <button class="primary" :disabled="publishing" @click="doPublish">
+          {{ publishing ? '发布中…' : '确认发布' }}
+        </button>
+      </template>
+    </BaseModal>
   </div>
 </template>
 
@@ -190,6 +268,14 @@ async function doDelete() {
 
 .search {
   width: 260px;
+}
+
+.publish-btn {
+  background: var(--success, #16a34a);
+}
+
+.publish-btn:disabled {
+  opacity: 0.5;
 }
 
 .device-group {
