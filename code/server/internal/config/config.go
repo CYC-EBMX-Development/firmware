@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // Config holds runtime configuration for the firmware management server.
@@ -11,8 +14,17 @@ type Config struct {
 	// Addr is the listen address, e.g. ":8080".
 	Addr string
 
-	// RepoRoot is the absolute path to the git repository root.
+	// RepoRoot is the absolute path to the git worktree used for managed
+	// firmware data and publishing.
 	RepoRoot string
+
+	// SourceRepoRoot is the absolute path to the repository that contains the
+	// management platform source code.
+	SourceRepoRoot string
+
+	// PublishWorktreeRoot is the absolute path to the main-branch worktree used
+	// for firmware data writes and publishing.
+	PublishWorktreeRoot string
 
 	// TargetDir is the working directory (relative to RepoRoot) the server
 	// manages. For this phase it is always "test/cyc".
@@ -43,48 +55,116 @@ func (c *Config) AbsTargetDir() string {
 // Env vars:
 //
 //	FW_ADDR             listen addr (default ":8080")
-//	FW_REPO_ROOT        repo root (default: two levels up from binary cwd)
+//	FW_REPO_ROOT        source repo root (default: two levels up from binary cwd)
+//	FW_PUBLISH_WORKTREE main-branch worktree path (default: sibling firmware-main-worktree)
 //	FW_TARGET_DIR       managed dir relative to repo (default "test/cyc")
 //	FW_USERNAME         login username (default "admin")
 //	FW_PASSWORD         login password (required in production; default "admin")
 //	FW_AUTH_SECRET      token signing secret (default dev secret)
-//	FW_GIT_TOKEN        git token used to push (required for publish)
+//	FW_GIT_TOKEN        git token used to push (required)
 //	FW_GIT_AUTHOR_NAME  commit author name (default "firmware-bot")
 //	FW_GIT_AUTHOR_EMAIL commit author email (default "firmware-bot@cyc.local")
-//	FW_DEFAULT_BRANCH   default publish branch (default "dev")
+//	FW_DEFAULT_BRANCH   default publish branch (default "main"; only main allowed)
 func Load() (*Config, error) {
-	repoRoot := env("FW_REPO_ROOT", "")
-	if repoRoot == "" {
+	sourceRepoRoot := env("FW_REPO_ROOT", "")
+	if sourceRepoRoot == "" {
 		wd, err := os.Getwd()
 		if err != nil {
 			return nil, fmt.Errorf("getwd: %w", err)
 		}
-		// Default assumes the server is run from server/ inside the repo.
-		repoRoot = filepath.Dir(wd)
+		// Default assumes the server is run from code/server inside the repo.
+		sourceRepoRoot = filepath.Dir(filepath.Dir(wd))
 	}
-	abs, err := filepath.Abs(repoRoot)
+	sourceAbs, err := filepath.Abs(sourceRepoRoot)
 	if err != nil {
-		return nil, fmt.Errorf("abs repo root: %w", err)
+		return nil, fmt.Errorf("abs source repo root: %w", err)
+	}
+
+	gitToken := env("FW_GIT_TOKEN", "")
+	if gitToken == "" {
+		return nil, fmt.Errorf("FW_GIT_TOKEN is required")
+	}
+
+	defaultBranch := env("FW_DEFAULT_BRANCH", "main")
+	if defaultBranch != "main" {
+		return nil, fmt.Errorf("FW_DEFAULT_BRANCH must be main")
+	}
+
+	worktreeRoot := env("FW_PUBLISH_WORKTREE", "")
+	if worktreeRoot == "" {
+		worktreeRoot = filepath.Join(filepath.Dir(sourceAbs), filepath.Base(sourceAbs)+"-main-worktree")
+	}
+	worktreeAbs, err := filepath.Abs(worktreeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("abs publish worktree: %w", err)
+	}
+	if err := ensureMainWorktree(sourceAbs, worktreeAbs); err != nil {
+		return nil, err
 	}
 
 	cfg := &Config{
-		Addr:            env("FW_ADDR", ":8080"),
-		RepoRoot:        abs,
-		TargetDir:       env("FW_TARGET_DIR", "test/cyc"),
-		Username:        env("FW_USERNAME", "admin"),
-		Password:        env("FW_PASSWORD", "admin"),
-		AuthSecret:      env("FW_AUTH_SECRET", "dev-insecure-secret-change-me"),
-		GitToken:        env("FW_GIT_TOKEN", ""),
-		GitAuthorName:   env("FW_GIT_AUTHOR_NAME", "firmware-bot"),
-		GitAuthorEmail:  env("FW_GIT_AUTHOR_EMAIL", "firmware-bot@cyc.local"),
-		AllowedBranches: []string{"dev", "main"},
-		DefaultBranch:   env("FW_DEFAULT_BRANCH", "dev"),
+		Addr:                env("FW_ADDR", ":8080"),
+		RepoRoot:            worktreeAbs,
+		SourceRepoRoot:      sourceAbs,
+		PublishWorktreeRoot: worktreeAbs,
+		TargetDir:           env("FW_TARGET_DIR", "test/cyc"),
+		Username:            env("FW_USERNAME", "admin"),
+		Password:            env("FW_PASSWORD", "admin"),
+		AuthSecret:          env("FW_AUTH_SECRET", "dev-insecure-secret-change-me"),
+		GitToken:            gitToken,
+		GitAuthorName:       env("FW_GIT_AUTHOR_NAME", "firmware-bot"),
+		GitAuthorEmail:      env("FW_GIT_AUTHOR_EMAIL", "firmware-bot@cyc.local"),
+		AllowedBranches:     []string{"main"},
+		DefaultBranch:       defaultBranch,
 	}
 
 	if _, err := os.Stat(cfg.AbsTargetDir()); err != nil {
 		return nil, fmt.Errorf("target dir %q not accessible: %w", cfg.AbsTargetDir(), err)
 	}
 	return cfg, nil
+}
+
+func ensureMainWorktree(sourceRepoRoot, worktreeRoot string) error {
+	if isGitWorktree(worktreeRoot) {
+		branch, err := gitOutput(worktreeRoot, "rev-parse", "--abbrev-ref", "HEAD")
+		if err != nil {
+			return fmt.Errorf("inspect publish worktree: %w", err)
+		}
+		if strings.TrimSpace(branch) != "main" {
+			return fmt.Errorf("publish worktree %q must be on main branch", worktreeRoot)
+		}
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(worktreeRoot), 0o755); err != nil {
+		return fmt.Errorf("create publish worktree parent: %w", err)
+	}
+	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", worktreeRoot, "main"); err == nil {
+		return nil
+	}
+	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", "-b", "main", worktreeRoot, "origin/main"); err != nil {
+		return fmt.Errorf("create main publish worktree: %w", err)
+	}
+	return nil
+}
+
+func isGitWorktree(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return true
+	}
+	return false
+}
+
+func gitOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
 }
 
 func env(key, def string) string {

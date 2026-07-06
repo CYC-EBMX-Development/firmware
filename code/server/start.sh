@@ -1,9 +1,9 @@
 #!/bin/bash
 # Build and run the firmware management backend.
 #
-# The server reads/writes the repo's test/cyc directory. Since the code now
-# lives under code/server, point FW_REPO_ROOT at the actual repo root (two
-# levels up) so the default test/cyc target resolves correctly.
+# The server reads/writes test/cyc in a main-branch publish worktree. Since the
+# code lives under code/server, point FW_REPO_ROOT at the source repo root (two
+# levels up) so the worktree can be prepared from the correct repository.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,9 +17,8 @@ cd "$SCRIPT_DIR"
 : "${FW_USERNAME:=admin}"
 : "${FW_PASSWORD:=123456}"
 : "${FW_AUTH_SECRET:=12345678}"
-# Optional for /api/publish. Keep empty by default; do not hardcode secrets.
-: "${FW_GIT_TOKEN:=}"
-: "${FW_DEFAULT_BRANCH:=dev}"
+: "${FW_GIT_TOKEN:?FW_GIT_TOKEN is required}"
+: "${FW_DEFAULT_BRANCH:=main}"
 
 # CGO_ENABLED=0 avoids a local linker crash (dyld: missing LC_UUID).
 CGO_ENABLED=0 go build -o fwserver .

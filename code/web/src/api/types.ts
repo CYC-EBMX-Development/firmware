@@ -77,18 +77,15 @@ export interface BranchesResult {
 }
 
 export interface StatusResult {
-  changes: string[]
+  hasChanges: boolean
 }
 
 export interface PublishRequest {
-  branch: string
   message?: string
 }
 
 export interface PublishResult {
-  branch: string
-  commit: string
-  pushed: boolean
+  success: boolean
 }
 
 export interface ValidateIssue {
@@ -103,7 +100,7 @@ export interface ValidateIssue {
 
 export interface ValidateResult {
   ok: boolean
-  issues: ValidateIssue[]
+  issues?: ValidateIssue[]
 }
 
 // Canonical language list (order matters), from the product spec.

@@ -15,7 +15,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, cpSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -105,7 +105,33 @@ function buildServer() {
 async function main() {
   const sandbox = mkdtempSync(path.join(tmpdir(), 'fw-e2e-'))
   const targetDir = path.join(sandbox, 'test', 'cyc')
-  cpSync(path.join(REPO_ROOT, 'test', 'cyc'), targetDir, { recursive: true })
+  mkdirSync(targetDir, { recursive: true })
+
+  // Seed a self-contained, consistent fixture so the e2e no longer depends on
+  // a checked-in test/cyc directory (removed from the dev branch).
+  const seedBin = Buffer.from('SEED-FIRMWARE-PAYLOAD')
+  const seedMd5 = md5Hex(seedBin)
+  writeFileSync(path.join(targetDir, 'seed.bin'), seedBin)
+  const seedJson =
+    '{\n  "SEED-DEV": {\n    "Normal": {\n' +
+    '      "latest": "20240101",\n' +
+    '      "url": "seed.bin",\n' +
+    `      "md5": "${seedMd5}"\n` +
+    '    }\n  }\n}'
+  writeFileSync(path.join(targetDir, 'firmware.json'), seedJson)
+  writeFileSync(path.join(targetDir, 'firmware.md5'), md5Hex(Buffer.from(seedJson)))
+
+  runInSandbox(sandbox, ['init', '-b', 'main'])
+  runInSandbox(sandbox, ['add', 'test/cyc'])
+  runInSandbox(sandbox, [
+    '-c',
+    'user.name=e2e',
+    '-c',
+    'user.email=e2e@cyc.local',
+    'commit',
+    '-m',
+    'seed e2e firmware data',
+  ])
 
   const fwJsonPath = path.join(targetDir, 'firmware.json')
   const fwMd5Path = path.join(targetDir, 'firmware.md5')
@@ -117,9 +143,12 @@ async function main() {
       ...process.env,
       FW_ADDR: `:${PORT}`,
       FW_REPO_ROOT: sandbox,
+      FW_PUBLISH_WORKTREE: sandbox,
       FW_TARGET_DIR: 'test/cyc',
       FW_USERNAME: USER,
       FW_PASSWORD: PASS,
+      FW_GIT_TOKEN: 'e2e-token',
+      FW_DEFAULT_BRANCH: 'main',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -265,15 +294,7 @@ async function main() {
     console.log('\n[e2e-validate-consistency] /api/validate health check is clean')
     r = await api('POST', '/api/validate')
     ok('validate succeeds', r.status === 200 && r.json?.code === 0)
-    const issues = r.json?.data?.issues || []
-    const e2eIssues = issues.filter(
-      (i) => i.device === 'E2E-DEV' || i.target === binName || i.file === uiFile,
-    )
-    ok('no md5/file issues for our new entry', e2eIssues.length === 0, JSON.stringify(e2eIssues))
-    const md5FileIssue = issues.find(
-      (i) => i.type === 'md5_file_out_of_sync' || i.type === 'md5_file_error',
-    )
-    ok('firmware.md5 reported in-sync', !md5FileIssue)
+    ok('firmware data reported publishable', r.json?.data?.ok === true)
 
     console.log('\n[e2e-delete-cascade] cascade delete removes exclusive files, keeps shared')
     // Add a second entry that SHARES the same .bin to prove shared-file protection.
@@ -318,13 +339,13 @@ async function main() {
     ok('firmware.md5 still synced after deletes', md5File === md5Hex(fwRaw))
     ok('E2E entries fully removed from firmware.json', !/E2E-DEV|E2E-SHARED/.test(fwRaw.toString()))
 
-    console.log('\n[e2e-publish-branch] publish blocked when firmware.md5 is out of sync')
+    console.log('\n[e2e-publish] publish blocked when firmware.md5 is out of sync')
     // Corrupt firmware.md5 on disk so it no longer matches firmware.json. The
     // publish guard must intercept this BEFORE any git operation (409), which
     // protects production from shipping an inconsistent md5. (A real push is not
     // exercised here — that needs a remote + credentials.)
     writeFileSync(fwMd5Path, 'deadbeefdeadbeefdeadbeefdeadbeef')
-    r = await api('POST', '/api/publish', { body: { branch: 'dev', message: 'e2e' } })
+    r = await api('POST', '/api/publish', { body: { message: 'e2e' } })
     ok('out-of-sync md5 blocks publish with 409', r.status === 409, `got ${r.status}`)
     // Restore so validate stays clean if anything reads it afterwards.
     writeFileSync(fwMd5Path, md5Hex(fwRaw))
@@ -346,3 +367,20 @@ main().catch((err) => {
   console.error('FATAL:', err.message)
   process.exit(1)
 })
+
+function runInSandbox(cwd, args) {
+  const r = spawnSync('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'e2e',
+      GIT_AUTHOR_EMAIL: 'e2e@cyc.local',
+      GIT_COMMITTER_NAME: 'e2e',
+      GIT_COMMITTER_EMAIL: 'e2e@cyc.local',
+    },
+    encoding: 'utf8',
+  })
+  if (r.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed:\n${r.stderr || r.stdout}`)
+  }
+}

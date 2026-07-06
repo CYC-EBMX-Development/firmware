@@ -1,6 +1,6 @@
 # Firmware Management Server (后端 API)
 
-固件管理 Web 平台的后端服务（Go）。为前端提供 REST API：登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、自动同步 `firmware.md5`、管理多语言更新说明（updateInfoFile）、按分支发布（git commit & push）。
+固件管理 Web 平台的后端服务（Go）。为前端提供 REST API：登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、自动同步 `firmware.md5`、管理多语言更新说明（updateInfoFile）、发布到 `main`。
 
 > 当前阶段仅管理 `test/cyc/` 目录。
 
@@ -11,27 +11,28 @@
 ```bash
 cd server
 CGO_ENABLED=0 go build -o fwserver .
-FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 ./fwserver
+FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 FW_GIT_TOKEN=你的token ./fwserver
 ```
 
-服务默认监听 `:8080`，从仓库的 `test/cyc/` 目录读写。
+服务默认监听 `:8080`，默认目标目录仍为 `test/cyc/`。运行时会使用 `main` 分支工作区读写固件数据并发布，不直接在当前 `dev` 工作区维护根目录 `cyc/` 或 `test/`。
 
 ## 配置（环境变量）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `FW_ADDR` | `:8080` | 监听地址 |
-| `FW_REPO_ROOT` | 上级目录 | 仓库根目录（默认假设从 `server/` 运行） |
+| `FW_REPO_ROOT` | 上级目录 | 管理平台源码所在仓库根目录（默认假设从 `code/server/` 运行） |
+| `FW_PUBLISH_WORKTREE` | 仓库同级 `firmware-main-worktree` | `main` 分支固件数据工作区 |
 | `FW_TARGET_DIR` | `test/cyc` | 管理的目录（相对仓库根） |
 | `FW_USERNAME` | `admin` | 登录用户名 |
 | `FW_PASSWORD` | `admin` | 登录密码（生产务必修改） |
 | `FW_AUTH_SECRET` | dev 默认值 | token 签名密钥（生产务必修改为随机串） |
-| `FW_GIT_TOKEN` | 空 | git push 用的 token（未设置则 `/api/publish` 不可用） |
+| `FW_GIT_TOKEN` | 无 | git push 用的 token，**必填，未设置则服务拒绝启动** |
 | `FW_GIT_AUTHOR_NAME` | `firmware-bot` | 提交作者名 |
 | `FW_GIT_AUTHOR_EMAIL` | `firmware-bot@cyc.local` | 提交作者邮箱 |
-| `FW_DEFAULT_BRANCH` | `dev` | 默认发布分支 |
+| `FW_DEFAULT_BRANCH` | `main` | 默认发布分支；当前仅允许 `main` |
 
-> 发布约束：服务当前所在分支必须与 `publish` 目标分支一致（dev/main）。Token 仅在内存中使用，push 时拼入 HTTPS URL，错误信息中会被脱敏。
+> 发布约束：平台只发布到 `main`。Token 仅在内存中使用，push 时拼入 HTTPS URL，错误信息中会被脱敏。
 
 ## API 一览
 
@@ -48,10 +49,10 @@ FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 ./fwserver
 | POST | `/api/firmware/upload` | 上传 .bin，返回 md5/url |
 | GET | `/api/updateinfo?file=` | 读取更新说明 |
 | PUT | `/api/updateinfo` | 写入更新说明（中英必填） |
-| GET | `/api/branches` | 可发布分支与默认值 |
-| GET | `/api/status` | 待发布的改动文件 |
-| POST | `/api/publish` | 提交并推送到所选分支 |
-| POST | `/api/validate` | 一致性体检（md5/文件存在/同步） |
+| GET | `/api/branches` | 可发布分支与默认值（仅 `main`） |
+| GET | `/api/status` | 是否有待发布内容 |
+| POST | `/api/publish` | 发布到 `main`，只返回成功/失败 |
+| POST | `/api/validate` | 一致性体检结果 |
 
 ## 设计要点
 

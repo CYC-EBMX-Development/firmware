@@ -2,7 +2,7 @@
 
 CYC 固件分发管理系统的 **Web 管理平台**源码目录。把原本"手工编辑 `firmware.json` / 计算并同步 `firmware.md5` / 手写多语言更新说明"的易错流程，做成可视化的 Web 端，供公司内部同事使用。
 
-> 当前阶段仅管理仓库的 **`test/cyc/`** 目录（内部体验）。功能验证完成后再扩展到生产目录 `cyc/`。
+> 默认管理目标仍为 **`test/cyc/`**，但运行时通过 `main` 分支工作区维护和发布固件数据；当前 `dev` 分支只保留管理平台代码。
 
 ## 目录结构
 
@@ -12,15 +12,15 @@ code/
 └── web/       前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）
 ```
 
-- **server/**：REST API。登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、**自动同步 `firmware.md5`**、管理多语言更新说明（updateInfoFile）、按分支（dev/main）`git commit & push` 发布。详见 [`server/README.md`](server/README.md)。
-- **web/**：可视化前端。固件元数据增删改查、拖拽上传 `.bin`、多语言更新说明编辑器（`## ` 小标题语法 + 实时预览、中英必填校验）、发布（main 二次确认）。详见 [`web/README.md`](web/README.md)。
+- **server/**：REST API。登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、**自动同步 `firmware.md5`**、管理多语言更新说明（updateInfoFile）、发布到 `main`。详见 [`server/README.md`](server/README.md)。
+- **web/**：可视化前端。固件元数据增删改查、拖拽上传 `.bin`、多语言更新说明编辑器（`## ` 小标题语法 + 实时预览、中英必填校验）、发布成功/失败展示。详见 [`web/README.md`](web/README.md)。
 
-> 仓库根目录的 `test/cyc/`、`cyc/` 等数据目录**不在** `code/` 内：`code/` 只放平台源码，数据资产仍在仓库根。后端通过 `FW_REPO_ROOT` 定位仓库根，再读写 `test/cyc/`。
+> `code/` 只放平台源码。后端通过 `FW_REPO_ROOT` 定位源码仓库，再使用 `FW_PUBLISH_WORKTREE` 指向的 `main` 分支工作区读写 `test/cyc/`，避免在当前 `dev` 工作区直接维护根目录 `cyc/` / `test/`。
 
 ## 架构与数据流
 
 ```
-浏览器 ──/api──▶ web (Vite/dist) ──反向代理/同源──▶ server (Go, :8080) ──读写──▶ <repo>/test/cyc/
+浏览器 ──/api──▶ web (Vite/dist) ──反向代理/同源──▶ server (Go, :8080) ──读写/发布──▶ <main worktree>/test/cyc/
                                                                               ├── firmware.json
                                                                               ├── firmware.md5  (自动同步)
                                                                               ├── *.bin
@@ -34,7 +34,7 @@ App 端：直接从 GitHub 仓库读取 firmware.json（与本平台解耦，本
 - 每条 entry 的 `md5` == 对应 `.bin` 的实际 MD5。
 - `firmware.md5` == `md5(firmware.json 字节)`，**小写、无末尾换行**，写入后自动同步。
 - 删除条目时**级联删除**其独占的 `.bin` / updateInfoFile；被多条引用的共享文件保留。
-- 发布前再次校验：`firmware.md5` 不同步则**拦截发布**（409）。
+- 发布前再次校验：`firmware.md5` 不同步则**拦截发布**（409）；用户只看到发布成功/失败。
 
 ## 环境要求
 
@@ -52,13 +52,20 @@ App 端：直接从 GitHub 仓库读取 firmware.json（与本平台解耦，本
 
 ```bash
 cd /Users/cycbrooksren/Documents/firmware/code/server
+```
+
+需要先设置 `FW_GIT_TOKEN`，否则后端会拒绝启动：
+
+```bash
+export FW_GIT_TOKEN='你的token'
 ./start.sh
 ```
 
 默认配置：
 
 - 后端地址：`http://localhost:8080`
-- 管理目录：`test/cyc/`
+- 管理目标：`main` 工作区里的 `test/cyc/`
+- 发布分支：`main`
 - 登录账号：`admin`
 - 登录密码：`123456`
 
@@ -86,6 +93,7 @@ cd /Users/cycbrooksren/Documents/firmware/code
 
 FW_PASSWORD='换成强密码' \
 FW_AUTH_SECRET='换成一段随机长字符串' \
+FW_GIT_TOKEN='你的token' \
 ./start-prod.sh
 ```
 
@@ -94,7 +102,7 @@ FW_AUTH_SECRET='换成一段随机长字符串' \
 1. 构建 Go 后端；
 2. 安装前端依赖；
 3. 打包前端 `dist/`；
-4. 启动后端，默认监听 `:8080`；
+4. 启动后端，默认监听 `:8080`，并使用 `main` 工作区管理 `test/cyc`；
 5. 启动前端预览服务，默认监听 `0.0.0.0:4173`。
 
 本机访问：
@@ -144,6 +152,7 @@ FW_ADDR=:9090 \
 PORT=8081 \
 FW_PASSWORD='换成强密码' \
 FW_AUTH_SECRET='换成随机长字符串' \
+FW_GIT_TOKEN='你的token' \
 ./start-prod.sh
 ```
 
@@ -153,7 +162,7 @@ FW_AUTH_SECRET='换成随机长字符串' \
 http://你的电脑局域网IP:8081
 ```
 
-> 如果要让同事访问，当前电脑和同事电脑需要在同一个局域网/VPN，macOS 防火墙也要允许对应端口访问。当前平台默认管理的是 `test/cyc/`，不是生产 `cyc/`。
+> 如果要让同事访问，当前电脑和同事电脑需要在同一个局域网/VPN，macOS 防火墙也要允许对应端口访问。当前平台默认目标仍是 `test/cyc/`，发布只面向 `main`。
 
 ### 一键生产模式启动/停止
 
@@ -161,7 +170,7 @@ http://你的电脑局域网IP:8081
 
 ```bash
 cd code
-./start-prod.sh
+FW_GIT_TOKEN='你的token' ./start-prod.sh
 ```
 
 脚本会执行：
@@ -181,10 +190,10 @@ cd code
 常用覆盖项：
 
 ```bash
-FW_ADDR=:9090 PORT=8081 FW_PASSWORD='强密码' FW_AUTH_SECRET='随机长字符串' ./start-prod.sh
+FW_ADDR=:9090 PORT=8081 FW_PASSWORD='强密码' FW_AUTH_SECRET='随机长字符串' FW_GIT_TOKEN='你的token' ./start-prod.sh
 ```
 
-> 生产/内网部署务必覆盖默认 `FW_PASSWORD` 与 `FW_AUTH_SECRET`；需要发布到 git 时还需设置 `FW_GIT_TOKEN`。
+> 生产/内网部署务必覆盖默认 `FW_PASSWORD` 与 `FW_AUTH_SECRET`；`FW_GIT_TOKEN` 必填，否则服务不会启动。
 
 后端与前端各有 `start.sh`，分别在两个终端启动。**先启动后端，再启动前端。**
 
@@ -192,15 +201,17 @@ FW_ADDR=:9090 PORT=8081 FW_PASSWORD='强密码' FW_AUTH_SECRET='随机长字符�
 
 ```bash
 cd code/server
-./start.sh
+FW_GIT_TOKEN='你的token' ./start.sh
 ```
 
-`start.sh` 会用 `CGO_ENABLED=0` 构建并运行，默认账号 `admin` / 密码 `123456`，监听 `:8080`，并自动把 `FW_REPO_ROOT` 指向仓库根，从而读写 `<repo>/test/cyc/`。启动日志会打印实际的 `repo root` 与 `managing` 路径，确认无误：
+`start.sh` 会用 `CGO_ENABLED=0` 构建并运行，默认账号 `admin` / 密码 `123456`，监听 `:8080`，并自动把 `FW_REPO_ROOT` 指向源码仓库根。后端会使用 `main` 分支工作区读写 `test/cyc/`。启动日志会打印实际路径，确认无误：
 
 ```
 firmware management server starting on :8080
-repo root:   /path/to/firmware
-managing:    /path/to/firmware/test/cyc
+source repo:       /path/to/firmware
+publish worktree:  /path/to/firmware-main-worktree
+managing:          /path/to/firmware-main-worktree/test/cyc
+publish branch:    main
 ```
 
 > 想改端口/账号密码，可在运行前导出环境变量（如 `FW_ADDR=:9090`），或参见 `server/README.md` 的完整变量表。
@@ -223,9 +234,10 @@ cd code/web
 ```bash
 cd code/web && npm run build        # 产物输出到 web/dist/
 cd code/server && CGO_ENABLED=0 go build -o fwserver .
+FW_PASSWORD='强密码' FW_AUTH_SECRET='随机长字符串' FW_GIT_TOKEN='你的token' ./fwserver
 ```
 
-把 `web/dist/` 作为静态资源托管，让 `/api` 反向代理到后端 `fwserver`（同源即可，无需 CORS）。后端运行时务必修改默认 `FW_PASSWORD` 与 `FW_AUTH_SECRET`，发布功能需配置 `FW_GIT_TOKEN`。详见 `server/README.md`。
+把 `web/dist/` 作为静态资源托管，让 `/api` 反向代理到后端 `fwserver`（同源即可，无需 CORS）。后端运行时务必修改默认 `FW_PASSWORD` 与 `FW_AUTH_SECRET`，并配置必填的 `FW_GIT_TOKEN`。详见 `server/README.md`。
 
 ## 测试
 

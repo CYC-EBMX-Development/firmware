@@ -2,23 +2,15 @@ package firmware
 
 import (
 	"bytes"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 )
 
-// TestRoundTripRealFile parses the real test/cyc/firmware.json (which is
-// hand-edited with inconsistent spacing) and verifies we re-serialize it to
+// TestRoundTripCanonicalFormat verifies we re-serialize firmware metadata to
 // the canonical format produced by generate_firmware_json.py — i.e.
 // json.dump(indent=2, ensure_ascii=False) — preserving device/variant order.
-func TestRoundTripRealFile(t *testing.T) {
-	repoRoot := findRepoRoot(t)
-	path := filepath.Join(repoRoot, "test", "cyc", "firmware.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
+func TestRoundTripCanonicalFormat(t *testing.T) {
+	raw := []byte(`{"X-9000 V3":{"Normal":{"latest":"20260630","url":"x9.bin","md5":"abc","updateInfoFile":"x9.json"},"Race":{"latest":"20260701","url":"race.bin","md5":"def"}},"极限系列":{"标准":{"latest":"20260702","url":"cn.bin","md5":"ghi"}}}`)
 
 	doc := &Document{}
 	if err := doc.UnmarshalJSON(raw); err != nil {
@@ -82,20 +74,4 @@ func TestUpsertAndDelete(t *testing.T) {
 	if len(doc.ToMap()) != 0 {
 		t.Errorf("expected empty doc after deleting all variants")
 	}
-}
-
-func findRepoRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for i := 0; i < 6; i++ {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dir
-		}
-		dir = filepath.Dir(dir)
-	}
-	t.Fatalf("repo root not found")
-	return ""
 }

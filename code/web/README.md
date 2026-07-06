@@ -1,6 +1,6 @@
 # 固件管理 Web 端（前端）
 
-固件管理平台的 Web 前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）。对接 `server/` 提供的后端 API，可视化维护 `test/cyc/` 下的固件元数据、上传固件、编辑多语言更新说明，并按分支发布。
+固件管理平台的 Web 前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）。对接 `server/` 提供的后端 API，可视化维护 `test/cyc/` 下的固件元数据、上传固件、编辑多语言更新说明，并发布到 `main`。
 
 ## 功能
 
@@ -8,7 +8,7 @@
 - **固件元数据**：按 设备 → 变体 分组展示；新增/编辑/删除条目；搜索过滤。
 - **固件上传**：拖拽或点击上传 `.bin`，显示进度，自动回填后端返回的 `md5` 与 `url`。
 - **多语言更新说明编辑器**：11 种语言的 version/date/title/content；`## ` 小标题语法 + 实时预览；中英必填校验。
-- **发布**：选择 dev/main 分支；发布前一致性体检与改动预览；**main 发布二次确认**。
+- **发布**：仅显示是否有内容可发布、发布检查结果以及发布成功/失败，不展示 git 细节。
 
 ## 开发运行
 
@@ -52,4 +52,4 @@ src/
 
 ## 与后端契约
 
-严格遵循 `files/api-contract.md`：统一响应包裹 `{code,data,message}`、`Authorization: Bearer <token>` 鉴权、`firmware.json` 写入后端自动同步 `firmware.md5`、删除条目级联删除独占的 `.bin`/updateInfoFile、发布前体检与 main 二次确认。
+严格遵循 `files/api-contract.md`：统一响应包裹 `{code,data,message}`、`Authorization: Bearer <token>` 鉴权、`firmware.json` 写入后端自动同步 `firmware.md5`、删除条目级联删除独占的 `.bin`/updateInfoFile、发布前体检并只向用户展示成功/失败。

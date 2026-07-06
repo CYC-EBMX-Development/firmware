@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,13 +22,11 @@ func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	changes, err := a.git.Status(ctx, a.targetPathspec())
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("status check failed: %v", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "获取发布状态失败")
 		return
 	}
-	if changes == nil {
-		changes = []string{}
-	}
-	httputil.WriteJSON(w, map[string]any{"changes": changes})
+	httputil.WriteJSON(w, map[string]any{"hasChanges": len(changes) > 0})
 }
 
 type publishReq struct {
@@ -43,26 +42,41 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if req.Branch == "" {
 		req.Branch = a.cfg.DefaultBranch
 	}
+	if req.Branch != "main" {
+		httputil.WriteError(w, http.StatusBadRequest, "仅允许发布到 main")
+		return
+	}
 
 	// Guard: never publish while firmware.md5 is out of sync.
 	inSync, err := a.fw.MD5InSync()
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "md5 check failed: "+err.Error())
+		log.Printf("publish md5 check failed: %v", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "发布失败")
 		return
 	}
 	if !inSync {
-		httputil.WriteError(w, http.StatusConflict, "firmware.md5 is out of sync with firmware.json; re-save before publishing")
+		httputil.WriteError(w, http.StatusConflict, "发布失败：固件校验未通过")
 		return
 	}
 
 	ctx, cancel := reqCtx()
 	defer cancel()
-	result, err := a.git.Publish(ctx, req.Branch, req.Message, a.targetPathspec())
-	if err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+	if _, err := a.git.Publish(ctx, "main", req.Message, a.targetPathspec()); err != nil {
+		log.Printf("publish failed: %v", err)
+		httputil.WriteError(w, http.StatusBadRequest, "发布失败")
 		return
 	}
-	httputil.WriteJSON(w, result)
+	httputil.WriteJSON(w, map[string]any{"success": true})
+}
+
+func (a *API) handleValidate(w http.ResponseWriter, r *http.Request) {
+	ok, err := a.validateFirmware()
+	if err != nil {
+		log.Printf("validation failed: %v", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "体检失败")
+		return
+	}
+	httputil.WriteJSON(w, map[string]any{"ok": ok})
 }
 
 type issue struct {
@@ -75,13 +89,12 @@ type issue struct {
 	Actual   string `json:"actual,omitempty"`
 }
 
-func (a *API) handleValidate(w http.ResponseWriter, r *http.Request) {
+func (a *API) validateFirmware() (bool, error) {
 	var issues []issue
 
 	doc, err := a.fw.Read()
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
-		return
+		return false, err
 	}
 
 	dir := a.cfg.AbsTargetDir()
@@ -118,8 +131,5 @@ func (a *API) handleValidate(w http.ResponseWriter, r *http.Request) {
 	if issues == nil {
 		issues = []issue{}
 	}
-	httputil.WriteJSON(w, map[string]any{
-		"ok":     len(issues) == 0,
-		"issues": issues,
-	})
+	return len(issues) == 0, nil
 }

@@ -24,12 +24,10 @@ func main() {
 	api := handlers.New(cfg)
 
 	log.Printf("firmware management server starting on %s", cfg.Addr)
-	log.Printf("repo root:   %s", cfg.RepoRoot)
-	log.Printf("managing:    %s", cfg.AbsTargetDir())
-	log.Printf("branches:    %v (default %s)", cfg.AllowedBranches, cfg.DefaultBranch)
-	if cfg.GitToken == "" {
-		log.Printf("WARNING: FW_GIT_TOKEN not set; /api/publish will be disabled")
-	}
+	log.Printf("source repo:       %s", cfg.SourceRepoRoot)
+	log.Printf("publish worktree:  %s", cfg.PublishWorktreeRoot)
+	log.Printf("managing:          %s", cfg.AbsTargetDir())
+	log.Printf("publish branch:    %s", cfg.DefaultBranch)
 
 	srv := &http.Server{
 		Addr:    cfg.Addr,
