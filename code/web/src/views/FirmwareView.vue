@@ -251,10 +251,16 @@ async function doDelete() {
 
 <style scoped>
 .toolbar {
+  position: sticky;
+  top: 56px;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 18px;
+  padding: 16px 0;
+  margin-bottom: 6px;
+  background: var(--bg);
+  box-shadow: 0 6px 8px -8px rgba(0, 0, 0, 0.25);
 }
 
 .toolbar h2 {
