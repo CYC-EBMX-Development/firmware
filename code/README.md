@@ -44,6 +44,117 @@ App 端：直接从 GitHub 仓库读取 firmware.json（与本平台解耦，本
 
 ## 快速启动
 
+### 场景 A：只在本地预览测试（开发模式）
+
+适合开发、调试和单人本机预览。需要打开两个终端，**先启动后端，再启动前端**。
+
+#### 1. 启动后端
+
+```bash
+cd /Users/cycbrooksren/Documents/firmware/code/server
+./start.sh
+```
+
+默认配置：
+
+- 后端地址：`http://localhost:8080`
+- 管理目录：`test/cyc/`
+- 登录账号：`admin`
+- 登录密码：`123456`
+
+#### 2. 启动前端
+
+```bash
+cd /Users/cycbrooksren/Documents/firmware/code/web
+./start.sh
+```
+
+浏览器打开：
+
+```text
+http://localhost:5173
+```
+
+停止方式：在两个终端里分别按 `Ctrl + C`。
+
+### 场景 B：打包部署到当前电脑，供其他同事访问
+
+适合在当前电脑上构建并启动一个内网可访问的版本。推荐使用 `code/` 目录下的一键脚本：
+
+```bash
+cd /Users/cycbrooksren/Documents/firmware/code
+
+FW_PASSWORD='换成强密码' \
+FW_AUTH_SECRET='换成一段随机长字符串' \
+./start-prod.sh
+```
+
+脚本会自动完成：
+
+1. 构建 Go 后端；
+2. 安装前端依赖；
+3. 打包前端 `dist/`；
+4. 启动后端，默认监听 `:8080`；
+5. 启动前端预览服务，默认监听 `0.0.0.0:4173`。
+
+本机访问：
+
+```text
+http://127.0.0.1:4173
+```
+
+同事访问：
+
+```text
+http://你的电脑局域网IP:4173
+```
+
+查看当前电脑的局域网 IP：
+
+```bash
+ipconfig getifaddr en0
+```
+
+如果 `en0` 没有结果，可以用：
+
+```bash
+ifconfig | grep "inet "
+```
+
+停止服务：
+
+```bash
+cd /Users/cycbrooksren/Documents/firmware/code
+./stop.sh
+```
+
+日志位置：
+
+```text
+code/.runtime/logs/server.log
+code/.runtime/logs/web.log
+```
+
+如果需要修改端口，例如前端用 `8081`、后端用 `9090`：
+
+```bash
+cd /Users/cycbrooksren/Documents/firmware/code
+
+FW_ADDR=:9090 \
+PORT=8081 \
+FW_PASSWORD='换成强密码' \
+FW_AUTH_SECRET='换成随机长字符串' \
+./start-prod.sh
+```
+
+同事访问：
+
+```text
+http://你的电脑局域网IP:8081
+```
+
+> 如果要让同事访问，当前电脑和同事电脑需要在同一个局域网/VPN，macOS 防火墙也要允许对应端口访问。当前平台默认管理的是 `test/cyc/`，不是生产 `cyc/`。
+
 ### 一键生产模式启动/停止
 
 运维本地体验或内网单机部署可直接从 `code/` 同时启动后端与前端构建产物：
