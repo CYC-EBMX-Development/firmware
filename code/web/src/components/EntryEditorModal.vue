@@ -96,7 +96,11 @@ function suggestUpdateInfoName() {
 </script>
 
 <template>
-  <BaseModal :title="mode === 'create' ? '新增固件条目' : '编辑固件条目'" @close="emit('close')">
+  <BaseModal
+    :title="mode === 'create' ? '新增固件条目' : '编辑固件条目'"
+    :close-on-overlay="false"
+    @close="emit('close')"
+  >
     <div class="row">
       <div class="field" style="flex: 1">
         <label>设备 (device)</label>
@@ -164,6 +168,7 @@ function suggestUpdateInfoName() {
     v-if="showUpdateInfo"
     title="多语言更新说明编辑器"
     wide
+    :close-on-overlay="false"
     @close="showUpdateInfo = false"
   >
     <UpdateInfoEditor

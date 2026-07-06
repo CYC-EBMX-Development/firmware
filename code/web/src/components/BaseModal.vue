@@ -1,13 +1,26 @@
 <script setup lang="ts">
-defineProps<{
-  title?: string
-  wide?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    title?: string
+    wide?: boolean
+    closeOnOverlay?: boolean
+  }>(),
+  {
+    closeOnOverlay: true,
+  },
+)
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+function onOverlayClick(event: MouseEvent) {
+  if (event.target !== event.currentTarget || props.closeOnOverlay === false) {
+    return
+  }
+  emit('close')
+}
 </script>
 
 <template>
-  <div class="overlay" @click.self="emit('close')">
+  <div class="overlay" @click="onOverlayClick">
     <div class="modal panel" :class="{ wide }">
       <header class="modal-head">
         <h3>{{ title }}</h3>
