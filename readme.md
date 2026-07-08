@@ -1,67 +1,41 @@
-# cyc_firmware
+# cyc_firmware（管理平台）
 
-CYC 固件分发管理系统。用于维护和分发不同型号、版本的固件二进制文件、校验信息（MD5）与多语言更新说明，并为 App 端提供固件更新数据。
+CYC 固件分发管理系统的 **固件管理 Web 平台** 分支。把原本手工编辑 `firmware.json`、手动计算并同步 `firmware.md5`、手写多语言更新说明的易错流程，做成可视化的 Web 端操作，供公司内部同事使用。
 
-现已提供可视化的 **固件管理 Web 平台**（见 `code/`），把原本手工编辑 `firmware.json`、手动计算并同步 `firmware.md5`、手写更新说明的易错流程，做成 Web 端可视化操作。
+> 本分支只包含管理平台源码（`code/`），不存放固件数据。
 
-## 仓库结构（按分支划分）
+## 目录结构
 
-本仓库按职责拆分到不同分支，各分支互不混放：
+```
+code/
+├── server/    后端 API（Go）
+└── web/       前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）
+```
 
-| 分支 | 职责 | 主要内容 |
-|---|---|---|
-| `dev` | **管理平台源码**（当前分支） | `code/`：后端 API（Go）+ 前端（Vue 3）。不含固件数据。 |
-| `test` | **测试环境固件数据** | `test/cyc/`：测试用固件与校验文件；`test/main.go`：本地下载服务器。平台默认发布到此分支。 |
-| `main` | **生产环境固件数据** | `cyc/`：生产固件与校验文件；`test/`：测试目录。App 正式发布请求此分支的数据。 |
+- **server/**：REST API。登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、自动同步 `firmware.md5`、管理多语言更新说明（updateInfoFile）、发布固件数据。详见 [`code/server/README.md`](code/server/README.md)。
+- **web/**：可视化前端。固件元数据增删改查、拖拽上传 `.bin`、多语言更新说明编辑器（`## ` 小标题语法 + 实时预览、中英必填校验）、发布成功/失败展示。详见 [`code/web/README.md`](code/web/README.md)。
 
-> 管理平台运行在 `dev` 分支，但通过独立的 git 工作区读写并发布固件数据到 `test` 分支（默认目标 `test/cyc/`），不在 `dev` 工作区直接维护固件文件。详见 [`code/README.md`](code/README.md)。
+## 快速开始
 
-## 固件管理 Web 平台（推荐）
-
-进入 `code/` 目录，参考 [`code/README.md`](code/README.md) 启动前后端：
+进入 `code/` 目录，参考 [`code/README.md`](code/README.md) 启动前后端。核心能力：
 
 - 可视化增删改固件元数据（设备 / 变体 / 版本 / 固件文件 / MD5 / 更新说明）
 - 拖拽上传 `.bin`，自动计算 MD5
 - 多语言更新说明编辑器（`## ` 小标题语法 + 实时预览、中英必填校验）
-- 一键发布：自动做一致性校验并提交、推送到目标分支，只反馈发布成功/失败
+- 一键发布：自动做一致性校验并提交、推送固件数据，只反馈发布成功/失败
 - 自动同步 `firmware.md5`，避免手工遗漏
 
-平台已内置本文档下述的所有数据一致性约束，**推荐优先使用平台**而非手工编辑固件数据。
+## 数据一致性约束
 
-## 固件数据说明
+平台已内置以下硬约束（也是本项目的核心价值），使用平台维护固件数据可自动满足：
 
-以下为固件数据（存放于 `test`/`main` 分支）的格式约定，无论通过平台还是手工维护都需遵守。
-
-### firmware.json
-
-描述控制器设备、变体以及最新固件版本。结构为 `设备 -> 变体 -> { latest, url, md5, updateInfoFile? }`。
-
-字段含义：
-
-- `latest`：根据该字段判断是否为最新版本
-- `url`：固件的文件名
-- `md5`：固件的 MD5 值
-- `updateInfoFile`：更新信息的 json 文件（updateInfoFile），建议与固件文件同名；不填则 App 端不弹更新提示，但不影响更新功能
-
-### 更新信息文件（updateInfoFile）
-
-用于描述新版本固件的信息，支持多语言。
-
-字段说明：
-
-- `version`：版本号
-- `date`：更新日期
-- `title`：标题
-- `content`：更新内容，支持两种格式：以 `## `（有空格）开头表示小标题；否则为普通文本
-
-### 本地测试下载服务器
-
-`test` / `main` 分支的 `test/` 目录内含 Go 本地下载服务器：安装 Golang 后，`cd` 到 `test` 目录执行 `go run main.go`，再把 App 项目中的 `domainUrl` 字段改成 `http://<你的IP>:8080/download/` 即可本地联调。
-
-生产环境下 App 请求 `main` 分支的 `cyc/` 数据；需要线上测试时将 App 的 `domainUrl` 指向 `test/cyc` 目录。
+- `firmware.json` 始终为合法 JSON，保留设备/变体顺序（最小化 git diff）。
+- 每条 entry 的 `md5` 等于对应 `.bin` 的实际 MD5。
+- `firmware.md5` 等于 `firmware.json` 文件字节的 MD5（小写、无末尾换行），写入后自动同步。
+- 删除条目时级联删除其独占的 `.bin` / updateInfoFile；被多条引用的共享文件保留。
+- 发布前再次校验，`firmware.md5` 不同步则拦截发布；用户只看到发布成功 / 失败。
 
 ## 注意事项
 
-- **数据一致性硬约束**：修改 `firmware.json` 后必须同步更新 `firmware.md5`（其值为 `firmware.json` 文件字节的 MD5，小写、无末尾换行）。使用 Web 平台会自动同步；手工维护务必用 `gen_md5.sh` 或等价方式重算。
-- 每条 entry 的 `md5` 必须等于对应 `.bin` 的实际 MD5，否则 App 端校验失败。
 - 固件元数据的正确性直接影响线上 App 更新，请谨慎操作。
+- 具体的固件数据格式（`firmware.json` 字段、updateInfoFile 结构）与运行、部署说明详见 [`code/README.md`](code/README.md) 及其子目录文档。
