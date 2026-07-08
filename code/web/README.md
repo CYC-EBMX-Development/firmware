@@ -1,6 +1,6 @@
 # 固件管理 Web 端（前端）
 
-固件管理平台的 Web 前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）。对接 `server/` 提供的后端 API，可视化维护 `test/cyc/` 下的固件元数据、上传固件、编辑多语言更新说明，并发布到 `main`。
+固件管理平台的 Web 前端（Vue 3 + TypeScript + Vite + Pinia + Vue Router）。对接 `server/` 提供的后端 API，可视化维护 `test/cyc/` 下的固件元数据、上传固件、编辑多语言更新说明，并发布到 `test`。
 
 ## 功能
 

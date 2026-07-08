@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build and run the firmware management backend.
 #
-# The server reads/writes test/cyc in a main-branch publish worktree. Since the
+# The server reads/writes test/cyc in a test-branch publish worktree. Since the
 # code lives under code/server, point FW_REPO_ROOT at the source repo root (two
 # levels up) so the worktree can be prepared from the correct repository.
 set -e
@@ -18,7 +18,7 @@ cd "$SCRIPT_DIR"
 : "${FW_PASSWORD:=123456}"
 : "${FW_AUTH_SECRET:=12345678}"
 : "${FW_GIT_TOKEN:?FW_GIT_TOKEN is required}"
-: "${FW_DEFAULT_BRANCH:=main}"
+: "${FW_DEFAULT_BRANCH:=test}"
 
 # CGO_ENABLED=0 avoids a local linker crash (dyld: missing LC_UUID).
 CGO_ENABLED=0 go build -o fwserver .

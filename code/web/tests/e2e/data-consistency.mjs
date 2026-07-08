@@ -121,7 +121,7 @@ async function main() {
   writeFileSync(path.join(targetDir, 'firmware.json'), seedJson)
   writeFileSync(path.join(targetDir, 'firmware.md5'), md5Hex(Buffer.from(seedJson)))
 
-  runInSandbox(sandbox, ['init', '-b', 'main'])
+  runInSandbox(sandbox, ['init', '-b', 'test'])
   runInSandbox(sandbox, ['add', 'test/cyc'])
   runInSandbox(sandbox, [
     '-c',
@@ -148,7 +148,7 @@ async function main() {
       FW_USERNAME: USER,
       FW_PASSWORD: PASS,
       FW_GIT_TOKEN: 'e2e-token',
-      FW_DEFAULT_BRANCH: 'main',
+      FW_DEFAULT_BRANCH: 'test',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 : "${FW_PASSWORD:=123456}"
 : "${FW_AUTH_SECRET:=12345678}"
 : "${FW_GIT_TOKEN:?FW_GIT_TOKEN is required}"
-: "${FW_DEFAULT_BRANCH:=main}"
+: "${FW_DEFAULT_BRANCH:=test}"
 
 SERVER_PID_FILE="$FW_RUNTIME_DIR/server.pid"
 WEB_PID_FILE="$FW_RUNTIME_DIR/web.pid"

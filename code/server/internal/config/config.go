@@ -22,7 +22,7 @@ type Config struct {
 	// management platform source code.
 	SourceRepoRoot string
 
-	// PublishWorktreeRoot is the absolute path to the main-branch worktree used
+	// PublishWorktreeRoot is the absolute path to the target-branch worktree used
 	// for firmware data writes and publishing.
 	PublishWorktreeRoot string
 
@@ -56,7 +56,7 @@ func (c *Config) AbsTargetDir() string {
 //
 //	FW_ADDR             listen addr (default ":8080")
 //	FW_REPO_ROOT        source repo root (default: two levels up from binary cwd)
-//	FW_PUBLISH_WORKTREE main-branch worktree path (default: sibling firmware-main-worktree)
+//	FW_PUBLISH_WORKTREE target-branch worktree path (default: sibling firmware-<branch>-worktree)
 //	FW_TARGET_DIR       managed dir relative to repo (default "test/cyc")
 //	FW_USERNAME         login username (default "admin")
 //	FW_PASSWORD         login password (required in production; default "admin")
@@ -64,7 +64,7 @@ func (c *Config) AbsTargetDir() string {
 //	FW_GIT_TOKEN        git token used to push (required)
 //	FW_GIT_AUTHOR_NAME  commit author name (default "firmware-bot")
 //	FW_GIT_AUTHOR_EMAIL commit author email (default "firmware-bot@cyc.local")
-//	FW_DEFAULT_BRANCH   default publish branch (default "main"; only main allowed)
+//	FW_DEFAULT_BRANCH   default publish branch (default "test")
 func Load() (*Config, error) {
 	sourceRepoRoot := env("FW_REPO_ROOT", "")
 	if sourceRepoRoot == "" {
@@ -85,20 +85,20 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("FW_GIT_TOKEN is required")
 	}
 
-	defaultBranch := env("FW_DEFAULT_BRANCH", "main")
-	if defaultBranch != "main" {
-		return nil, fmt.Errorf("FW_DEFAULT_BRANCH must be main")
+	defaultBranch := env("FW_DEFAULT_BRANCH", "test")
+	if defaultBranch == "" {
+		return nil, fmt.Errorf("FW_DEFAULT_BRANCH must not be empty")
 	}
 
 	worktreeRoot := env("FW_PUBLISH_WORKTREE", "")
 	if worktreeRoot == "" {
-		worktreeRoot = filepath.Join(filepath.Dir(sourceAbs), filepath.Base(sourceAbs)+"-main-worktree")
+		worktreeRoot = filepath.Join(filepath.Dir(sourceAbs), filepath.Base(sourceAbs)+"-"+defaultBranch+"-worktree")
 	}
 	worktreeAbs, err := filepath.Abs(worktreeRoot)
 	if err != nil {
 		return nil, fmt.Errorf("abs publish worktree: %w", err)
 	}
-	if err := ensureMainWorktree(sourceAbs, worktreeAbs); err != nil {
+	if err := ensureWorktree(sourceAbs, worktreeAbs, defaultBranch); err != nil {
 		return nil, err
 	}
 
@@ -114,7 +114,7 @@ func Load() (*Config, error) {
 		GitToken:            gitToken,
 		GitAuthorName:       env("FW_GIT_AUTHOR_NAME", "firmware-bot"),
 		GitAuthorEmail:      env("FW_GIT_AUTHOR_EMAIL", "firmware-bot@cyc.local"),
-		AllowedBranches:     []string{"main"},
+		AllowedBranches:     []string{defaultBranch},
 		DefaultBranch:       defaultBranch,
 	}
 
@@ -124,14 +124,14 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-func ensureMainWorktree(sourceRepoRoot, worktreeRoot string) error {
+func ensureWorktree(sourceRepoRoot, worktreeRoot, branch string) error {
 	if isGitWorktree(worktreeRoot) {
-		branch, err := gitOutput(worktreeRoot, "rev-parse", "--abbrev-ref", "HEAD")
+		current, err := gitOutput(worktreeRoot, "rev-parse", "--abbrev-ref", "HEAD")
 		if err != nil {
 			return fmt.Errorf("inspect publish worktree: %w", err)
 		}
-		if strings.TrimSpace(branch) != "main" {
-			return fmt.Errorf("publish worktree %q must be on main branch", worktreeRoot)
+		if strings.TrimSpace(current) != branch {
+			return fmt.Errorf("publish worktree %q must be on %q branch", worktreeRoot, branch)
 		}
 		return nil
 	}
@@ -139,11 +139,11 @@ func ensureMainWorktree(sourceRepoRoot, worktreeRoot string) error {
 	if err := os.MkdirAll(filepath.Dir(worktreeRoot), 0o755); err != nil {
 		return fmt.Errorf("create publish worktree parent: %w", err)
 	}
-	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", worktreeRoot, "main"); err == nil {
+	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", worktreeRoot, branch); err == nil {
 		return nil
 	}
-	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", "-b", "main", worktreeRoot, "origin/main"); err != nil {
-		return fmt.Errorf("create main publish worktree: %w", err)
+	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", "-b", branch, worktreeRoot, "origin/"+branch); err != nil {
+		return fmt.Errorf("create %s publish worktree: %w", branch, err)
 	}
 	return nil
 }

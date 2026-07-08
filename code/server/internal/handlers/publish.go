@@ -42,8 +42,8 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if req.Branch == "" {
 		req.Branch = a.cfg.DefaultBranch
 	}
-	if req.Branch != "main" {
-		httputil.WriteError(w, http.StatusBadRequest, "仅允许发布到 main")
+	if req.Branch != a.cfg.DefaultBranch {
+		httputil.WriteError(w, http.StatusBadRequest, "仅允许发布到 "+a.cfg.DefaultBranch)
 		return
 	}
 
@@ -61,7 +61,7 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := reqCtx()
 	defer cancel()
-	if _, err := a.git.Publish(ctx, "main", req.Message, a.targetPathspec()); err != nil {
+	if _, err := a.git.Publish(ctx, a.cfg.DefaultBranch, req.Message, a.targetPathspec()); err != nil {
 		log.Printf("publish failed: %v", err)
 		httputil.WriteError(w, http.StatusBadRequest, "发布失败")
 		return
