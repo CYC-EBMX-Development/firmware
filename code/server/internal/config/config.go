@@ -136,16 +136,31 @@ func ensureWorktree(sourceRepoRoot, worktreeRoot, branch string) error {
 		return nil
 	}
 
+	// Drop stale worktree registrations (e.g. a previously removed directory)
+	// so a fresh add for the same branch is not blocked.
+	_, _ = gitOutput(sourceRepoRoot, "worktree", "prune")
+
 	if err := os.MkdirAll(filepath.Dir(worktreeRoot), 0o755); err != nil {
 		return fmt.Errorf("create publish worktree parent: %w", err)
 	}
-	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", worktreeRoot, branch); err == nil {
+
+	// Use the existing local branch when present; otherwise create it from the
+	// remote tracking branch.
+	if branchExists(sourceRepoRoot, branch) {
+		if _, err := gitOutput(sourceRepoRoot, "worktree", "add", worktreeRoot, branch); err != nil {
+			return fmt.Errorf("create %s publish worktree: %w", branch, err)
+		}
 		return nil
 	}
 	if _, err := gitOutput(sourceRepoRoot, "worktree", "add", "-b", branch, worktreeRoot, "origin/"+branch); err != nil {
 		return fmt.Errorf("create %s publish worktree: %w", branch, err)
 	}
 	return nil
+}
+
+func branchExists(repoRoot, branch string) bool {
+	_, err := gitOutput(repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
 }
 
 func isGitWorktree(dir string) bool {
