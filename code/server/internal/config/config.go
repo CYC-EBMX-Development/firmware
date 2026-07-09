@@ -27,7 +27,7 @@ type Config struct {
 	PublishWorktreeRoot string
 
 	// TargetDir is the working directory (relative to RepoRoot) the server
-	// manages. For this phase it is always "test/cyc".
+	// manages. For this phase it is always "cyc".
 	TargetDir string
 
 	// Auth credentials for the single shared login.
@@ -57,7 +57,7 @@ func (c *Config) AbsTargetDir() string {
 //	FW_ADDR             listen addr (default ":8080")
 //	FW_REPO_ROOT        source repo root (default: two levels up from binary cwd)
 //	FW_PUBLISH_WORKTREE target-branch worktree path (default: sibling firmware-<branch>-worktree)
-//	FW_TARGET_DIR       managed dir relative to repo (default "test/cyc")
+//	FW_TARGET_DIR       managed dir relative to repo (default "cyc")
 //	FW_USERNAME         login username (default "admin")
 //	FW_PASSWORD         login password (required in production; default "admin")
 //	FW_AUTH_SECRET      token signing secret (default dev secret)
@@ -107,7 +107,7 @@ func Load() (*Config, error) {
 		RepoRoot:            worktreeAbs,
 		SourceRepoRoot:      sourceAbs,
 		PublishWorktreeRoot: worktreeAbs,
-		TargetDir:           env("FW_TARGET_DIR", "test/cyc"),
+		TargetDir:           env("FW_TARGET_DIR", "cyc"),
 		Username:            env("FW_USERNAME", "admin"),
 		Password:            env("FW_PASSWORD", "admin"),
 		AuthSecret:          env("FW_AUTH_SECRET", "dev-insecure-secret-change-me"),

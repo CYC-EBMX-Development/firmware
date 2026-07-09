@@ -2,7 +2,7 @@
 
 固件管理 Web 平台的后端服务（Go）。为前端提供 REST API：登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、自动同步 `firmware.md5`、管理多语言更新说明（updateInfoFile）、发布到 `test`。
 
-> 当前阶段仅管理 `test/cyc/` 目录。
+> 当前阶段仅管理 `cyc/` 目录。
 
 ## 构建与运行
 
@@ -14,7 +14,7 @@ CGO_ENABLED=0 go build -o fwserver .
 FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 FW_GIT_TOKEN=你的token ./fwserver
 ```
 
-服务默认监听 `:8080`，默认目标目录仍为 `test/cyc/`。运行时会使用 `test` 分支工作区读写固件数据并发布，不直接在当前 `dev` 工作区维护根目录 `cyc/` 或 `test/`。
+服务默认监听 `:8080`，默认目标目录为 `cyc/`。运行时会使用 `test` 分支工作区读写固件数据并发布，不直接在当前 `dev` 工作区维护固件数据目录。
 
 ## 配置（环境变量）
 
@@ -23,7 +23,7 @@ FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 FW_GIT_TOKEN
 | `FW_ADDR` | `:8080` | 监听地址 |
 | `FW_REPO_ROOT` | 上级目录 | 管理平台源码所在仓库根目录（默认假设从 `code/server/` 运行） |
 | `FW_PUBLISH_WORKTREE` | 仓库同级 `firmware-test-worktree` | `test` 分支固件数据工作区 |
-| `FW_TARGET_DIR` | `test/cyc` | 管理的目录（相对仓库根） |
+| `FW_TARGET_DIR` | `cyc` | 管理的目录（相对仓库根） |
 | `FW_USERNAME` | `admin` | 登录用户名 |
 | `FW_PASSWORD` | `admin` | 登录密码（生产务必修改） |
 | `FW_AUTH_SECRET` | dev 默认值 | token 签名密钥（生产务必修改为随机串） |
@@ -68,4 +68,4 @@ cd server
 go test ./...
 ```
 
-`internal/firmware` 含针对真实 `test/cyc/firmware.json` 的往返序列化测试。
+`internal/firmware` 含针对真实 `cyc/firmware.json` 的往返序列化测试。

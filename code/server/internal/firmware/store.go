@@ -40,7 +40,7 @@ type Store struct {
 	mu  sync.Mutex
 }
 
-// NewStore creates a store for the given directory (the managed test/cyc).
+// NewStore creates a store for the given directory (the managed cyc dir).
 func NewStore(dir string) *Store {
 	return &Store{dir: dir}
 }

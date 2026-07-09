@@ -2,7 +2,7 @@
 // End-to-end data-consistency test for the firmware management platform.
 //
 // This script is intentionally framework-free (plain Node, no Vitest) so it can
-// drive the real Go backend against a disposable sandbox copy of test/cyc and
+// drive the real Go backend against a disposable sandbox copy of cyc and
 // assert on the *on-disk* artifacts that the production App ultimately reads:
 //   - firmware.json stays valid JSON
 //   - each entry's md5 equals the actual .bin md5
@@ -104,11 +104,11 @@ function buildServer() {
 
 async function main() {
   const sandbox = mkdtempSync(path.join(tmpdir(), 'fw-e2e-'))
-  const targetDir = path.join(sandbox, 'test', 'cyc')
+  const targetDir = path.join(sandbox, 'cyc')
   mkdirSync(targetDir, { recursive: true })
 
   // Seed a self-contained, consistent fixture so the e2e no longer depends on
-  // a checked-in test/cyc directory (removed from the dev branch).
+  // a checked-in cyc directory (data lives on the test branch).
   const seedBin = Buffer.from('SEED-FIRMWARE-PAYLOAD')
   const seedMd5 = md5Hex(seedBin)
   writeFileSync(path.join(targetDir, 'seed.bin'), seedBin)
@@ -122,7 +122,7 @@ async function main() {
   writeFileSync(path.join(targetDir, 'firmware.md5'), md5Hex(Buffer.from(seedJson)))
 
   runInSandbox(sandbox, ['init', '-b', 'test'])
-  runInSandbox(sandbox, ['add', 'test/cyc'])
+  runInSandbox(sandbox, ['add', 'cyc'])
   runInSandbox(sandbox, [
     '-c',
     'user.name=e2e',
@@ -144,7 +144,7 @@ async function main() {
       FW_ADDR: `:${PORT}`,
       FW_REPO_ROOT: sandbox,
       FW_PUBLISH_WORKTREE: sandbox,
-      FW_TARGET_DIR: 'test/cyc',
+      FW_TARGET_DIR: 'cyc',
       FW_USERNAME: USER,
       FW_PASSWORD: PASS,
       FW_GIT_TOKEN: 'e2e-token',

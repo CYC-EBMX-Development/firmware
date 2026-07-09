@@ -2,7 +2,7 @@
 
 CYC 固件分发管理系统的 **Web 管理平台**源码目录。把原本"手工编辑 `firmware.json` / 计算并同步 `firmware.md5` / 手写多语言更新说明"的易错流程，做成可视化的 Web 端，供公司内部同事使用。
 
-> 默认管理目标仍为 **`test/cyc/`**，但运行时通过 `test` 分支工作区维护和发布固件数据；当前 `dev` 分支只保留管理平台代码。
+> 默认管理目标为 **`cyc/`**，运行时通过 `test` 分支工作区维护和发布固件数据；当前 `dev` 分支只保留管理平台代码。
 
 ## 目录结构
 
@@ -15,12 +15,12 @@ code/
 - **server/**：REST API。登录鉴权、读写 `firmware.json`、上传固件并计算 MD5、**自动同步 `firmware.md5`**、管理多语言更新说明（updateInfoFile）、发布到 `test`。详见 [`server/README.md`](server/README.md)。
 - **web/**：可视化前端。固件元数据增删改查、拖拽上传 `.bin`、多语言更新说明编辑器（`## ` 小标题语法 + 实时预览、中英必填校验）、发布成功/失败展示。详见 [`web/README.md`](web/README.md)。
 
-> `code/` 只放平台源码。后端通过 `FW_REPO_ROOT` 定位源码仓库，再使用 `FW_PUBLISH_WORKTREE` 指向的 `test` 分支工作区读写 `test/cyc/`，避免在当前 `dev` 工作区直接维护根目录 `cyc/` / `test/`。
+> `code/` 只放平台源码。后端通过 `FW_REPO_ROOT` 定位源码仓库，再使用 `FW_PUBLISH_WORKTREE` 指向的 `test` 分支工作区读写 `cyc/`，避免在当前 `dev` 工作区直接维护固件数据目录。
 
 ## 架构与数据流
 
 ```
-浏览器 ──/api──▶ web (Vite/dist) ──反向代理/同源──▶ server (Go, :8080) ──读写/发布──▶ <test worktree>/test/cyc/
+浏览器 ──/api──▶ web (Vite/dist) ──反向代理/同源──▶ server (Go, :8080) ──读写/发布──▶ <test worktree>/cyc/
                                                                               ├── firmware.json
                                                                               ├── firmware.md5  (自动同步)
                                                                               ├── *.bin
@@ -64,7 +64,7 @@ export FW_GIT_TOKEN='你的token'
 默认配置：
 
 - 后端地址：`http://localhost:8080`
-- 管理目标：`test` 工作区里的 `test/cyc/`
+- 管理目标：`test` 工作区里的 `cyc/`
 - 发布分支：`test`
 - 登录账号：`admin`
 - 登录密码：`123456`
@@ -102,7 +102,7 @@ FW_GIT_TOKEN='你的token' \
 1. 构建 Go 后端；
 2. 安装前端依赖；
 3. 打包前端 `dist/`；
-4. 启动后端，默认监听 `:8080`，并使用 `test` 工作区管理 `test/cyc`；
+4. 启动后端，默认监听 `:8080`，并使用 `test` 工作区管理 `cyc`；
 5. 启动前端预览服务，默认监听 `0.0.0.0:4173`。
 
 本机访问：
@@ -162,7 +162,7 @@ FW_GIT_TOKEN='你的token' \
 http://你的电脑局域网IP:8081
 ```
 
-> 如果要让同事访问，当前电脑和同事电脑需要在同一个局域网/VPN，macOS 防火墙也要允许对应端口访问。当前平台默认目标仍是 `test/cyc/`，发布只面向 `test`。
+> 如果要让同事访问，当前电脑和同事电脑需要在同一个局域网/VPN，macOS 防火墙也要允许对应端口访问。当前平台默认目标是 `cyc/`，发布只面向 `test`。
 
 ### 一键生产模式启动/停止
 
@@ -204,13 +204,13 @@ cd code/server
 FW_GIT_TOKEN='你的token' ./start.sh
 ```
 
-`start.sh` 会用 `CGO_ENABLED=0` 构建并运行，默认账号 `admin` / 密码 `123456`，监听 `:8080`，并自动把 `FW_REPO_ROOT` 指向源码仓库根。后端会使用 `test` 分支工作区读写 `test/cyc/`。启动日志会打印实际路径，确认无误：
+`start.sh` 会用 `CGO_ENABLED=0` 构建并运行，默认账号 `admin` / 密码 `123456`，监听 `:8080`，并自动把 `FW_REPO_ROOT` 指向源码仓库根。后端会使用 `test` 分支工作区读写 `cyc/`。启动日志会打印实际路径，确认无误：
 
 ```
 firmware management server starting on :8080
 source repo:       /path/to/firmware
 publish worktree:  /path/to/firmware-test-worktree
-managing:          /path/to/firmware-test-worktree/test/cyc
+managing:          /path/to/firmware-test-worktree/cyc
 publish branch:    test
 ```
 
@@ -252,4 +252,4 @@ cd code/web && npm run test
 cd code/web && npm run test:e2e
 ```
 
-端到端测试在 `test/cyc` 的临时副本上跑完整发布链路（登录 → 上传 → 写条目 → 写更新说明 → 体检 → 级联删除 → 发布拦截），并断言磁盘上的 `firmware.json` 合法、md5 一致、`firmware.md5` 同步无末尾换行、级联删除正确——不会污染真实数据。
+端到端测试在 `cyc` 的临时副本上跑完整发布链路（登录 → 上传 → 写条目 → 写更新说明 → 体检 → 级联删除 → 发布拦截），并断言磁盘上的 `firmware.json` 合法、md5 一致、`firmware.md5` 同步无末尾换行、级联删除正确——不会污染真实数据。

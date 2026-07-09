@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build and run the firmware management backend.
 #
-# The server reads/writes test/cyc in a test-branch publish worktree. Since the
+# The server reads/writes cyc in a test-branch publish worktree. Since the
 # code lives under code/server, point FW_REPO_ROOT at the source repo root (two
 # levels up) so the worktree can be prepared from the correct repository.
 set -e
@@ -13,7 +13,7 @@ cd "$SCRIPT_DIR"
 # Allow local operators to override runtime settings without editing the file.
 : "${FW_ADDR:=:8080}"
 : "${FW_REPO_ROOT:=$REPO_ROOT}"
-: "${FW_TARGET_DIR:=test/cyc}"
+: "${FW_TARGET_DIR:=cyc}"
 : "${FW_USERNAME:=admin}"
 : "${FW_PASSWORD:=123456}"
 : "${FW_AUTH_SECRET:=12345678}"

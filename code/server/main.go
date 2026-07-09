@@ -1,6 +1,6 @@
 // Command server runs the firmware management web platform backend API.
 //
-// It manages the test/cyc directory: firmware.json metadata, firmware uploads,
+// It manages the cyc directory: firmware.json metadata, firmware uploads,
 // MD5 computation, firmware.md5 sync, multilingual update notes, and branch
 // publishing via git.
 //

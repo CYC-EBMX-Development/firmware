@@ -39,7 +39,7 @@ type Store struct {
 	dir string
 }
 
-// NewStore creates a store rooted at dir (the managed test/cyc).
+// NewStore creates a store rooted at dir (the managed cyc dir).
 func NewStore(dir string) *Store {
 	return &Store{dir: dir}
 }
