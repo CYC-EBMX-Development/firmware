@@ -6,11 +6,16 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
 )
+
+// ErrRemoteConflict indicates the remote branch advanced with changes that
+// conflict with the current publish, so it could not be rebased automatically.
+var ErrRemoteConflict = errors.New("remote branch advanced with conflicting changes")
 
 // Service performs git operations for the repository.
 type Service struct {
@@ -118,11 +123,37 @@ func (s *Service) Publish(ctx context.Context, branch, message, pathspec string)
 	}
 	commit := strings.TrimSpace(hash)
 
-	pushURL, err := s.authedRemoteURL(ctx)
+	remoteURL, err := s.authedRemoteURL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.run(ctx, redact(s.token), "push", pushURL, "HEAD:"+branch); err != nil {
+
+	// Sync with the remote tip before pushing so the push fast-forwards even
+	// if origin advanced since this worktree last synced. Fetch into
+	// FETCH_HEAD (without touching local tracking refs) and rebase the new
+	// commit on top. On conflict, abort to keep the worktree clean and surface
+	// a retryable error.
+	if _, err := s.run(ctx, redact(s.token), "fetch", remoteURL, branch); err != nil {
+		return nil, fmt.Errorf("git fetch: %w", err)
+	}
+	rebaseArgs := []string{
+		"-c", "user.name=" + s.authorName,
+		"-c", "user.email=" + s.authorEmail,
+		"rebase", "FETCH_HEAD",
+	}
+	if _, err := s.run(ctx, nil, rebaseArgs...); err != nil {
+		_, _ = s.run(ctx, nil, "rebase", "--abort")
+		return nil, fmt.Errorf("%w: %v", ErrRemoteConflict, err)
+	}
+
+	// The rebase may have rewritten the commit onto a new base.
+	hash, err = s.run(ctx, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	commit = strings.TrimSpace(hash)
+
+	if _, err := s.run(ctx, redact(s.token), "push", remoteURL, "HEAD:"+branch); err != nil {
 		return &PublishResult{Branch: branch, Commit: commit, Pushed: false},
 			fmt.Errorf("git push: %w", err)
 	}
@@ -146,11 +177,25 @@ func (s *Service) authedRemoteURL(ctx context.Context) (string, error) {
 		return "", err
 	}
 	origin := strings.TrimSpace(out)
+	// Local path or file:// remotes need no credential injection; use as-is.
+	// This also keeps local/self-hosted setups and tests working.
+	if isLocalRemote(origin) {
+		return origin, nil
+	}
 	host, path, ok := parseRemote(origin)
 	if !ok {
 		return "", fmt.Errorf("unsupported remote url: %s", origin)
 	}
 	return fmt.Sprintf("https://x-access-token:%s@%s/%s", s.token, host, path), nil
+}
+
+// isLocalRemote reports whether origin is a local filesystem path or a
+// file:// URL, which git can fetch/push directly without a credential.
+func isLocalRemote(origin string) bool {
+	return strings.HasPrefix(origin, "/") ||
+		strings.HasPrefix(origin, "./") ||
+		strings.HasPrefix(origin, "../") ||
+		strings.HasPrefix(origin, "file://")
 }
 
 // parseRemote extracts host and "owner/repo.git" from common remote formats:

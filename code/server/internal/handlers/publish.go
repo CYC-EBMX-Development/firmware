@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 
 	"github.com/CYC-EBMX-Development/firmware/server/internal/firmware"
+	"github.com/CYC-EBMX-Development/firmware/server/internal/gitops"
 	"github.com/CYC-EBMX-Development/firmware/server/internal/httputil"
 )
 
@@ -63,6 +65,10 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if _, err := a.git.Publish(ctx, a.cfg.DefaultBranch, req.Message, a.targetPathspec()); err != nil {
 		log.Printf("publish failed: %v", err)
+		if errors.Is(err, gitops.ErrRemoteConflict) {
+			httputil.WriteError(w, http.StatusConflict, "发布失败：远程分支已更新且与本次改动冲突，请刷新后重试")
+			return
+		}
 		httputil.WriteError(w, http.StatusBadRequest, "发布失败")
 		return
 	}
