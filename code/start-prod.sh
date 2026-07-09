@@ -68,6 +68,21 @@ web_url_from_host_port() {
   echo "http://$host:$port"
 }
 
+# lan_ip prints the machine's primary LAN IPv4 address, or empty if none found.
+lan_ip() {
+  local ip=""
+  if command -v ipconfig >/dev/null 2>&1; then
+    for iface in en0 en1 en2; do
+      ip="$(ipconfig getifaddr "$iface" 2>/dev/null || true)"
+      [[ -n "$ip" ]] && break
+    done
+  fi
+  if [[ -z "$ip" ]] && command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  fi
+  echo "$ip"
+}
+
 wait_for_http() {
   local name="$1"
   local url="$2"
@@ -145,11 +160,22 @@ wait_for_http "Frontend" "$WEB_URL" "$WEB_LOG"
 
 trap - EXIT
 
+LAN_HINT=""
+if [[ "$HOST" == "0.0.0.0" || "$HOST" == "::" ]]; then
+  LAN_ADDR="$(lan_ip)"
+  if [[ -n "$LAN_ADDR" ]]; then
+    LAN_HINT="
+LAN access (share with colleagues on the same network):
+  http://$LAN_ADDR:$PORT"
+  fi
+fi
+
 cat <<EOF
 Firmware management platform is running.
 
 Frontend: $WEB_URL
 Backend:  $SERVER_URL
+$LAN_HINT
 
 Logs:
   Backend:  $SERVER_LOG
