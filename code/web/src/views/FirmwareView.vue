@@ -6,7 +6,7 @@ import { ApiError } from '@/api/client'
 import { api } from '@/api'
 import EntryEditorModal from '@/components/EntryEditorModal.vue'
 import BaseModal from '@/components/BaseModal.vue'
-import type { FirmwareEntry } from '@/api/types'
+import type { FirmwareEntry, StatusResult } from '@/api/types'
 
 const store = useFirmwareStore()
 const toast = useToast()
@@ -23,6 +23,7 @@ const confirmDelete = ref<{ device: string; variant: string } | null>(null)
 const deleting = ref(false)
 
 const hasChanges = ref(false)
+const publishStatus = ref<StatusResult | null>(null)
 const checkingPublish = ref(false)
 const confirmPublish = ref(false)
 const publishing = ref(false)
@@ -51,9 +52,11 @@ async function refreshPublishStatus() {
   checkingPublish.value = true
   try {
     const res = await api.status()
+    publishStatus.value = res
     hasChanges.value = res.hasChanges
-    return res.hasChanges
+    return canPublishFromStatus(res)
   } catch {
+    publishStatus.value = null
     hasChanges.value = false
     return false
   } finally {
@@ -80,6 +83,34 @@ async function openPublish() {
   }
   confirmPublish.value = true
 }
+
+function canPublishFromStatus(status: StatusResult | null) {
+  return !!status && (status.hasChanges || status.ahead > 0)
+}
+
+const canPublish = computed(() => canPublishFromStatus(publishStatus.value))
+
+const publishButtonText = computed(() => {
+  if (publishing.value) return '发布中…'
+  if (publishStatus.value?.ahead && !hasChanges.value) return '继续发布'
+  if (hasChanges.value) return '发布'
+  return '无改动'
+})
+
+const publishStatusText = computed(() => {
+  const status = publishStatus.value
+  if (!status) return ''
+  if (status.diverged) {
+    return `远端已更新，本地有 ${status.ahead} 个待发布提交；发布时会先同步`
+  }
+  if (status.behind > 0 && status.hasChanges) {
+    return `远端有 ${status.behind} 个新提交；发布时会先同步`
+  }
+  if (status.ahead > 0 && !status.hasChanges) {
+    return `本地有 ${status.ahead} 个待推送发布提交`
+  }
+  return ''
+})
 
 function refreshPublishStatusOnFocus() {
   void refreshPublishStatus()
@@ -172,12 +203,13 @@ async function doDelete() {
       <button class="primary" @click="openCreate">+ 新增条目</button>
       <button
         class="primary publish-btn"
-        :disabled="publishing || checkingPublish || !hasChanges"
+        :disabled="publishing || checkingPublish || !canPublish"
         @click="openPublish"
       >
-        {{ publishing ? '发布中…' : hasChanges ? '发布' : '无改动' }}
+        {{ publishButtonText }}
       </button>
     </div>
+    <div v-if="publishStatusText" class="publish-status muted">{{ publishStatusText }}</div>
 
     <div v-if="store.loading" class="empty muted">加载中…</div>
     <div v-else-if="!grouped.length" class="empty muted">无匹配的固件条目</div>
@@ -302,6 +334,11 @@ async function doDelete() {
 
 .publish-btn:disabled {
   opacity: 0.5;
+}
+
+.publish-status {
+  margin: -2px 0 12px;
+  font-size: 13px;
 }
 
 .device-group {

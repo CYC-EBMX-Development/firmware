@@ -231,7 +231,7 @@ describe('FirmwareView publish flow', () => {
   }
 
   function publishButton(wrapper: ReturnType<typeof mountView>) {
-    return wrapper.findAll('button').find((b) => ['发布', '无改动', '发布中…'].includes(b.text()))
+    return wrapper.findAll('button').find((b) => ['发布', '继续发布', '无改动', '发布中…'].includes(b.text()))
   }
 
   it('disables the publish button when there are no changes', async () => {
@@ -244,6 +244,42 @@ describe('FirmwareView publish flow', () => {
     expect(btn).toBeTruthy()
     expect(btn!.text()).toBe('无改动')
     expect(btn!.attributes('disabled')).toBeDefined()
+  })
+
+  it('enables continuing publish when local commits are waiting to push', async () => {
+    mockStatus
+      .mockResolvedValueOnce({
+        hasChanges: false,
+        changedPaths: [],
+        ahead: 1,
+        behind: 2,
+        diverged: true,
+        needsSync: true,
+      })
+      .mockResolvedValueOnce({
+        hasChanges: false,
+        changedPaths: [],
+        ahead: 1,
+        behind: 2,
+        diverged: true,
+        needsSync: true,
+      })
+    mockPublish.mockResolvedValue({ success: true })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const btn = publishButton(wrapper)
+    expect(btn).toBeTruthy()
+    expect(btn!.text()).toBe('继续发布')
+    expect(btn!.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('远端已更新，本地有 1 个待发布提交')
+
+    await btn!.trigger('click')
+    await flushPromises()
+
+    expect(mockValidate).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('确认发布到线上')
   })
 
   it('validates then opens the confirm dialog and publishes successfully', async () => {

@@ -22,13 +22,20 @@ func (a *API) handleBranches(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := reqCtx()
 	defer cancel()
-	changes, err := a.git.Status(ctx, a.targetPathspec())
+	status, err := a.git.Status(ctx, a.cfg.DefaultBranch, a.targetPathspec())
 	if err != nil {
 		log.Printf("status check failed: %v", err)
 		httputil.WriteError(w, http.StatusInternalServerError, "获取发布状态失败")
 		return
 	}
-	httputil.WriteJSON(w, map[string]any{"hasChanges": len(changes) > 0})
+	httputil.WriteJSON(w, map[string]any{
+		"hasChanges":   status.HasChanges(),
+		"changedPaths": status.ChangedPaths,
+		"ahead":        status.Ahead,
+		"behind":       status.Behind,
+		"diverged":     status.Diverged,
+		"needsSync":    status.NeedsSync,
+	})
 }
 
 type publishReq struct {
@@ -51,13 +58,13 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := reqCtx()
 	defer cancel()
-	changes, err := a.git.Status(ctx, a.targetPathspec())
+	status, err := a.git.Status(ctx, a.cfg.DefaultBranch, a.targetPathspec())
 	if err != nil {
 		log.Printf("publish status check failed: %v", err)
 		httputil.WriteError(w, http.StatusInternalServerError, "发布失败")
 		return
 	}
-	if len(changes) == 0 {
+	if !status.HasChanges() && status.Ahead == 0 {
 		httputil.WriteError(w, http.StatusConflict, "没有可发布的改动")
 		return
 	}

@@ -73,6 +73,11 @@ export interface PutUpdateInfoRequest {
 
 export interface StatusResult {
   hasChanges: boolean
+  changedPaths: string[]
+  ahead: number
+  behind: number
+  diverged: boolean
+  needsSync: boolean
 }
 
 export interface PublishRequest {

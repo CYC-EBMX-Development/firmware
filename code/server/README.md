@@ -50,14 +50,14 @@ FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 FW_GIT_TOKEN
 | GET | `/api/updateinfo?file=` | 读取更新说明 |
 | PUT | `/api/updateinfo` | 写入更新说明（中英必填） |
 | GET | `/api/branches` | 可发布分支与默认值（仅 `test`） |
-| GET | `/api/status` | 是否有待发布内容 |
-| POST | `/api/publish` | 发布到 `test`，只返回成功/失败 |
+| GET | `/api/status` | 是否有待发布内容，并返回发布工作区相对远端的 ahead/behind 状态 |
+| POST | `/api/publish` | 发布到 `test`，会先同步远端并自动修复可派生的 firmware.md5 冲突 |
 | POST | `/api/validate` | 一致性体检结果 |
 
 ## 设计要点
 
 - **保真序列化**：`firmware.json` 用有序结构读写，输出与 `generate_firmware_json.py` 的 `json.dump(indent=2, ensure_ascii=False)` 一致，保留设备/变体顺序，最小化 diff。
-- **firmware.md5 自动同步**：写 `firmware.json` 后立即重算 MD5 写入 `firmware.md5`（小写、无末尾换行，与 `gen_md5.sh` 一致）；`publish` 前再次校验是否同步。
+- **firmware.md5 自动同步**：写 `firmware.json` 后立即重算 MD5 写入 `firmware.md5`（小写、无末尾换行，与 `gen_md5.sh` 一致）；`publish` 前再次校验是否同步，发布 rebase 过程中遇到仅 `firmware.md5` 冲突时按当前 `firmware.json` 自动重算。
 - **原子写**：所有文件写入走临时文件 + rename。
 - **安全**：上传防路径穿越、仅接受 .bin、同名拒绝（409）；token 脱敏。
 

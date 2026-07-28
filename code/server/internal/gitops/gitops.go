@@ -6,9 +6,15 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,8 +63,51 @@ type PublishResult struct {
 	Pushed bool   `json:"pushed"`
 }
 
-// Status returns the list of changed paths under pathspec relative to HEAD.
-func (s *Service) Status(ctx context.Context, pathspec string) ([]string, error) {
+// StatusResult describes local publish worktree state relative to the remote
+// branch tip.
+type StatusResult struct {
+	ChangedPaths []string `json:"changedPaths"`
+	Ahead        int      `json:"ahead"`
+	Behind       int      `json:"behind"`
+	Diverged     bool     `json:"diverged"`
+	NeedsSync    bool     `json:"needsSync"`
+}
+
+func (r StatusResult) HasChanges() bool {
+	return len(r.ChangedPaths) > 0
+}
+
+// Status returns changed paths under pathspec plus ahead/behind counts against
+// the latest remote branch tip.
+func (s *Service) Status(ctx context.Context, branch, pathspec string) (*StatusResult, error) {
+	if err := s.ensurePublishable(ctx, branch); err != nil {
+		return nil, err
+	}
+	remoteURL, err := s.authedRemoteURL(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.fetchBranch(ctx, remoteURL, branch); err != nil {
+		return nil, err
+	}
+	changes, err := s.changedPaths(ctx, pathspec)
+	if err != nil {
+		return nil, err
+	}
+	ahead, behind, err := s.aheadBehindFetchHead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &StatusResult{
+		ChangedPaths: changes,
+		Ahead:        ahead,
+		Behind:       behind,
+		Diverged:     ahead > 0 && behind > 0,
+		NeedsSync:    behind > 0,
+	}, nil
+}
+
+func (s *Service) changedPaths(ctx context.Context, pathspec string) ([]string, error) {
 	out, err := s.run(ctx, nil, "status", "--porcelain", "--", pathspec)
 	if err != nil {
 		return nil, err
@@ -78,21 +127,41 @@ func (s *Service) Status(ctx context.Context, pathspec string) ([]string, error)
 
 // Publish stages pathspec, commits with message, and pushes to branch.
 func (s *Service) Publish(ctx context.Context, branch, message, pathspec string) (*PublishResult, error) {
-	if !s.allowed[branch] {
-		return nil, fmt.Errorf("branch %q not allowed", branch)
-	}
-	if s.token == "" {
-		return nil, fmt.Errorf("git token not configured (set FW_GIT_TOKEN)")
+	if err := s.ensurePublishable(ctx, branch); err != nil {
+		return nil, err
 	}
 
-	current, err := s.currentBranch(ctx)
+	remoteURL, err := s.authedRemoteURL(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if current != branch {
-		return nil, fmt.Errorf("server is on branch %q but publish targets %q; checkout the target branch first", current, branch)
+	if _, err := s.fetchBranch(ctx, remoteURL, branch); err != nil {
+		return nil, fmt.Errorf("git fetch: %w", err)
 	}
 
+	changes, err := s.changedPaths(ctx, pathspec)
+	if err != nil {
+		return nil, err
+	}
+	ahead, behind, err := s.aheadBehindFetchHead(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Recover a clean worktree that still has local publish commits (for
+	// example after an earlier failed push/rebase): rebase those commits onto
+	// the fetched remote tip and push them without creating an empty commit.
+	if len(changes) == 0 {
+		if ahead == 0 {
+			return nil, fmt.Errorf("no changes to publish")
+		}
+		return s.rebaseAndPush(ctx, remoteURL, branch, pathspec)
+	}
+
+	preCommit, err := s.head(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := s.run(ctx, nil, "add", "--", pathspec); err != nil {
 		return nil, fmt.Errorf("git add: %w", err)
 	}
@@ -104,7 +173,6 @@ func (s *Service) Publish(ctx context.Context, branch, message, pathspec string)
 	if strings.TrimSpace(staged) == "" {
 		return nil, fmt.Errorf("no changes to publish")
 	}
-
 	if message == "" {
 		message = fmt.Sprintf("chore(firmware): update %s via web platform (%s)", pathspec, time.Now().Format(time.RFC3339))
 	}
@@ -117,41 +185,74 @@ func (s *Service) Publish(ctx context.Context, branch, message, pathspec string)
 		return nil, fmt.Errorf("git commit: %w", err)
 	}
 
-	hash, err := s.run(ctx, nil, "rev-parse", "HEAD")
+	res, err := s.rebaseAndPush(ctx, remoteURL, branch, pathspec)
+	if err != nil && behind > 0 {
+		// Keep the user's web edits publishable after a remote conflict instead
+		// of leaving a clean but diverged local publish commit.
+		if resetErr := s.resetSoft(ctx, preCommit); resetErr != nil {
+			return nil, fmt.Errorf("%w; restore pending changes: %v", err, resetErr)
+		}
+	}
+	return res, err
+}
+
+func (s *Service) ensurePublishable(ctx context.Context, branch string) error {
+	if !s.allowed[branch] {
+		return fmt.Errorf("branch %q not allowed", branch)
+	}
+	if s.token == "" {
+		return fmt.Errorf("git token not configured (set FW_GIT_TOKEN)")
+	}
+	current, err := s.currentBranch(ctx)
+	if err != nil {
+		return err
+	}
+	if current != branch {
+		return fmt.Errorf("server is on branch %q but publish targets %q; checkout the target branch first", current, branch)
+	}
+	return nil
+}
+
+func (s *Service) fetchBranch(ctx context.Context, remoteURL, branch string) (string, error) {
+	refspec := branch + ":" + remoteTrackingRef(branch)
+	if _, err := s.run(ctx, redact(s.token), "fetch", remoteURL, refspec); err != nil {
+		return "", err
+	}
+	return s.head(ctx)
+}
+
+func (s *Service) aheadBehindFetchHead(ctx context.Context) (ahead, behind int, err error) {
+	out, err := s.run(ctx, nil, "rev-list", "--left-right", "--count", "HEAD...FETCH_HEAD")
+	if err != nil {
+		return 0, 0, err
+	}
+	fields := strings.Fields(out)
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("parse ahead/behind counts: %q", strings.TrimSpace(out))
+	}
+	ahead, err = strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse ahead count %q: %w", fields[0], err)
+	}
+	behind, err = strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse behind count %q: %w", fields[1], err)
+	}
+	return ahead, behind, nil
+}
+
+func remoteTrackingRef(branch string) string {
+	return "refs/remotes/origin/" + branch
+}
+
+func (s *Service) rebaseAndPush(ctx context.Context, remoteURL, branch, pathspec string) (*PublishResult, error) {
+	if err := s.rebaseFetchHead(ctx, pathspec); err != nil {
+		return nil, err
+	}
+	commit, err := s.head(ctx)
 	if err != nil {
 		return nil, err
 	}
-	commit := strings.TrimSpace(hash)
-
-	remoteURL, err := s.authedRemoteURL(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	// Sync with the remote tip before pushing so the push fast-forwards even
-	// if origin advanced since this worktree last synced. Fetch into
-	// FETCH_HEAD (without touching local tracking refs) and rebase the new
-	// commit on top. On conflict, abort to keep the worktree clean and surface
-	// a retryable error.
-	if _, err := s.run(ctx, redact(s.token), "fetch", remoteURL, branch); err != nil {
-		return nil, fmt.Errorf("git fetch: %w", err)
-	}
-	rebaseArgs := []string{
-		"-c", "user.name=" + s.authorName,
-		"-c", "user.email=" + s.authorEmail,
-		"rebase", "FETCH_HEAD",
-	}
-	if _, err := s.run(ctx, nil, rebaseArgs...); err != nil {
-		_, _ = s.run(ctx, nil, "rebase", "--abort")
-		return nil, fmt.Errorf("%w: %v", ErrRemoteConflict, err)
-	}
-
-	// The rebase may have rewritten the commit onto a new base.
-	hash, err = s.run(ctx, nil, "rev-parse", "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	commit = strings.TrimSpace(hash)
 
 	if _, err := s.run(ctx, redact(s.token), "push", remoteURL, "HEAD:"+branch); err != nil {
 		return &PublishResult{Branch: branch, Commit: commit, Pushed: false},
@@ -159,6 +260,86 @@ func (s *Service) Publish(ctx context.Context, branch, message, pathspec string)
 	}
 
 	return &PublishResult{Branch: branch, Commit: commit, Pushed: true}, nil
+}
+
+func (s *Service) rebaseFetchHead(ctx context.Context, pathspec string) error {
+	rebaseArgs := []string{
+		"-c", "user.name=" + s.authorName,
+		"-c", "user.email=" + s.authorEmail,
+		"rebase", "FETCH_HEAD",
+	}
+	for {
+		if _, err := s.run(ctx, nil, rebaseArgs...); err == nil {
+			return nil
+		} else if !s.resolveGeneratedMD5Conflict(ctx, pathspec) {
+			_, _ = s.run(ctx, nil, "rebase", "--abort")
+			return fmt.Errorf("%w: %v", ErrRemoteConflict, err)
+		}
+		rebaseArgs = []string{"-c", "core.editor=true", "rebase", "--continue"}
+	}
+}
+
+func (s *Service) resolveGeneratedMD5Conflict(ctx context.Context, pathspec string) bool {
+	unmerged, err := s.unmergedPaths(ctx)
+	if err != nil {
+		return false
+	}
+	md5Path := filepath.ToSlash(filepath.Join(pathspec, "firmware.md5"))
+	if len(unmerged) != 1 || unmerged[0] != md5Path {
+		return false
+	}
+	sum, err := fileMD5(filepath.Join(s.repoRoot, pathspec, "firmware.json"))
+	if err != nil {
+		return false
+	}
+	if err := os.WriteFile(filepath.Join(s.repoRoot, md5Path), []byte(sum), 0o644); err != nil {
+		return false
+	}
+	if _, err := s.run(ctx, nil, "add", "--", md5Path); err != nil {
+		return false
+	}
+	return true
+}
+
+func (s *Service) unmergedPaths(ctx context.Context) ([]string, error) {
+	out, err := s.run(ctx, nil, "diff", "--name-only", "--diff-filter=U")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.TrimSpace(line) != "" {
+			paths = append(paths, filepath.ToSlash(strings.TrimSpace(line)))
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
+func fileMD5(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (s *Service) head(ctx context.Context) (string, error) {
+	hash, err := s.run(ctx, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(hash), nil
+}
+
+func (s *Service) resetSoft(ctx context.Context, commit string) error {
+	_, err := s.run(ctx, nil, "reset", "--soft", commit)
+	return err
 }
 
 func (s *Service) currentBranch(ctx context.Context) (string, error) {
