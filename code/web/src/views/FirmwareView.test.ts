@@ -247,7 +247,10 @@ describe('FirmwareView publish flow', () => {
   })
 
   it('validates then opens the confirm dialog and publishes successfully', async () => {
-    mockStatus.mockResolvedValueOnce({ hasChanges: true }).mockResolvedValue({ hasChanges: false })
+    mockStatus
+      .mockResolvedValueOnce({ hasChanges: true })
+      .mockResolvedValueOnce({ hasChanges: true })
+      .mockResolvedValue({ hasChanges: false })
 
     const wrapper = mountView()
     await flushPromises()
@@ -267,6 +270,24 @@ describe('FirmwareView publish flow', () => {
     expect(mockPublish).toHaveBeenCalledTimes(1)
     expect(mockToast.success).toHaveBeenCalledWith('发布成功')
     expect(wrapper.text()).not.toContain('确认发布到线上')
+  })
+
+  it('rechecks changes before publishing and blocks a stale clean state', async () => {
+    mockStatus.mockResolvedValueOnce({ hasChanges: true }).mockResolvedValueOnce({ hasChanges: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const btn = publishButton(wrapper)
+    expect(btn!.text()).toBe('发布')
+    await btn!.trigger('click')
+    await flushPromises()
+
+    expect(mockStatus).toHaveBeenCalledTimes(2)
+    expect(mockValidate).not.toHaveBeenCalled()
+    expect(mockPublish).not.toHaveBeenCalled()
+    expect(mockToast.info).toHaveBeenCalledWith('没有可发布的改动')
+    expect(publishButton(wrapper)!.text()).toBe('无改动')
   })
 
   it('blocks publishing when the consistency check fails', async () => {

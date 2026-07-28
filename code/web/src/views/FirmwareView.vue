@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useFirmwareStore } from '@/stores/firmware'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
@@ -28,8 +28,15 @@ const confirmPublish = ref(false)
 const publishing = ref(false)
 
 onMounted(async () => {
+  window.addEventListener('focus', refreshPublishStatusOnFocus)
+  document.addEventListener('visibilitychange', refreshPublishStatusOnVisible)
   if (!store.loaded) await reload()
   await refreshPublishStatus()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshPublishStatusOnFocus)
+  document.removeEventListener('visibilitychange', refreshPublishStatusOnVisible)
 })
 
 async function reload() {
@@ -45,16 +52,19 @@ async function refreshPublishStatus() {
   try {
     const res = await api.status()
     hasChanges.value = res.hasChanges
+    return res.hasChanges
   } catch {
     hasChanges.value = false
+    return false
   } finally {
     checkingPublish.value = false
   }
 }
 
 async function openPublish() {
-  if (publishing.value) return
-  if (!hasChanges.value) {
+  if (publishing.value || checkingPublish.value) return
+  const canPublish = await refreshPublishStatus()
+  if (!canPublish) {
     toast.info('没有可发布的改动')
     return
   }
@@ -69,6 +79,16 @@ async function openPublish() {
     return
   }
   confirmPublish.value = true
+}
+
+function refreshPublishStatusOnFocus() {
+  void refreshPublishStatus()
+}
+
+function refreshPublishStatusOnVisible() {
+  if (!document.hidden) {
+    void refreshPublishStatus()
+  }
 }
 
 async function doPublish() {

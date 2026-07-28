@@ -49,6 +49,19 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx, cancel := reqCtx()
+	defer cancel()
+	changes, err := a.git.Status(ctx, a.targetPathspec())
+	if err != nil {
+		log.Printf("publish status check failed: %v", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "发布失败")
+		return
+	}
+	if len(changes) == 0 {
+		httputil.WriteError(w, http.StatusConflict, "没有可发布的改动")
+		return
+	}
+
 	// Guard: never publish while firmware.md5 is out of sync.
 	inSync, err := a.fw.MD5InSync()
 	if err != nil {
@@ -61,8 +74,6 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := reqCtx()
-	defer cancel()
 	if _, err := a.git.Publish(ctx, a.cfg.DefaultBranch, req.Message, a.targetPathspec()); err != nil {
 		log.Printf("publish failed: %v", err)
 		if errors.Is(err, gitops.ErrRemoteConflict) {
