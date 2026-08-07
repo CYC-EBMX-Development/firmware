@@ -78,6 +78,7 @@ export interface StatusResult {
   behind: number
   diverged: boolean
   needsSync: boolean
+  remoteStatusAvailable: boolean
 }
 
 export interface PublishRequest {

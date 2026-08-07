@@ -66,11 +66,13 @@ type PublishResult struct {
 // StatusResult describes local publish worktree state relative to the remote
 // branch tip.
 type StatusResult struct {
-	ChangedPaths []string `json:"changedPaths"`
-	Ahead        int      `json:"ahead"`
-	Behind       int      `json:"behind"`
-	Diverged     bool     `json:"diverged"`
-	NeedsSync    bool     `json:"needsSync"`
+	ChangedPaths          []string `json:"changedPaths"`
+	Ahead                 int      `json:"ahead"`
+	Behind                int      `json:"behind"`
+	Diverged              bool     `json:"diverged"`
+	NeedsSync             bool     `json:"needsSync"`
+	RemoteStatusAvailable bool     `json:"remoteStatusAvailable"`
+	RemoteStatusError     error    `json:"-"`
 }
 
 func (r StatusResult) HasChanges() bool {
@@ -80,6 +82,11 @@ func (r StatusResult) HasChanges() bool {
 // Status returns changed paths under pathspec plus ahead/behind counts against
 // the latest remote branch tip.
 func (s *Service) Status(ctx context.Context, branch, pathspec string) (*StatusResult, error) {
+	changes, err := s.changedPaths(ctx, pathspec)
+	if err != nil {
+		return nil, err
+	}
+	result := &StatusResult{ChangedPaths: changes}
 	if err := s.ensurePublishable(ctx, branch); err != nil {
 		return nil, err
 	}
@@ -88,23 +95,19 @@ func (s *Service) Status(ctx context.Context, branch, pathspec string) (*StatusR
 		return nil, err
 	}
 	if _, err := s.fetchBranch(ctx, remoteURL, branch); err != nil {
-		return nil, err
-	}
-	changes, err := s.changedPaths(ctx, pathspec)
-	if err != nil {
-		return nil, err
+		result.RemoteStatusError = err
+		return result, nil
 	}
 	ahead, behind, err := s.aheadBehindFetchHead(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &StatusResult{
-		ChangedPaths: changes,
-		Ahead:        ahead,
-		Behind:       behind,
-		Diverged:     ahead > 0 && behind > 0,
-		NeedsSync:    behind > 0,
-	}, nil
+	result.Ahead = ahead
+	result.Behind = behind
+	result.Diverged = ahead > 0 && behind > 0
+	result.NeedsSync = behind > 0
+	result.RemoteStatusAvailable = true
+	return result, nil
 }
 
 func (s *Service) changedPaths(ctx context.Context, pathspec string) ([]string, error) {

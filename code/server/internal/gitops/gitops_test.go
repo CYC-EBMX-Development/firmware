@@ -156,6 +156,32 @@ func TestPublishRebasesWhenRemoteAdvanced(t *testing.T) {
 	}
 }
 
+func TestStatusReturnsLocalChangesWhenRemoteUnavailable(t *testing.T) {
+	work, bare := setupRemoteAndClone(t)
+	write(t, filepath.Join(work, "cyc", "new-firmware.bin"), "firmware")
+
+	if err := os.Rename(bare, bare+".offline"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := newService(work).Status(context.Background(), "test", "cyc")
+	if err != nil {
+		t.Fatalf("Status should still report local changes, got: %v", err)
+	}
+	if status.RemoteStatusAvailable {
+		t.Fatal("expected remote status to be unavailable")
+	}
+	if status.RemoteStatusError == nil {
+		t.Fatal("expected remote status error to be retained")
+	}
+	if !status.HasChanges() {
+		t.Fatalf("expected local change, got %+v", status)
+	}
+	if len(status.ChangedPaths) != 1 || status.ChangedPaths[0] != "cyc/new-firmware.bin" {
+		t.Fatalf("unexpected changed paths: %v", status.ChangedPaths)
+	}
+}
+
 // TestPublishConflictReturnsRemoteConflict verifies that when the remote
 // advanced with a conflicting change to the same file, Publish aborts the
 // rebase, returns ErrRemoteConflict, and restores the local web edits as

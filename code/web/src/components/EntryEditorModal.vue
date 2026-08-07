@@ -22,7 +22,11 @@ const props = defineProps<{
   variant?: string
   entry?: FirmwareEntry
 }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'saved'): void
+  (e: 'firmware-uploaded'): void
+}>()
 
 const store = useFirmwareStore()
 const toast = useToast()
@@ -46,6 +50,7 @@ function onUploaded(res: UploadResult) {
   form.url = res.url
   form.md5 = res.md5
   toast.success(`上传成功，已回填 MD5（${(res.size / 1024).toFixed(0)} KB）`)
+  emit('firmware-uploaded')
 }
 
 function validate(): string | null {

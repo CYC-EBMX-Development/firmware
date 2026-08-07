@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import FirmwareView from './FirmwareView.vue'
+import EntryEditorModal from '@/components/EntryEditorModal.vue'
 import { ApiError } from '@/api/client'
 
 const mockRemove = vi.fn()
@@ -231,7 +232,9 @@ describe('FirmwareView publish flow', () => {
   }
 
   function publishButton(wrapper: ReturnType<typeof mountView>) {
-    return wrapper.findAll('button').find((b) => ['发布', '继续发布', '无改动', '发布中…'].includes(b.text()))
+    return wrapper
+      .findAll('button')
+      .find((b) => ['发布', '继续发布', '无改动', '状态异常', '发布中…'].includes(b.text()))
   }
 
   it('disables the publish button when there are no changes', async () => {
@@ -244,6 +247,56 @@ describe('FirmwareView publish flow', () => {
     expect(btn).toBeTruthy()
     expect(btn!.text()).toBe('无改动')
     expect(btn!.attributes('disabled')).toBeDefined()
+  })
+
+  it('refreshes publish status after firmware upload in the editor', async () => {
+    mockStatus
+      .mockResolvedValueOnce({ hasChanges: false })
+      .mockResolvedValueOnce({ hasChanges: true })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(publishButton(wrapper)!.text()).toBe('无改动')
+
+    const editButton = wrapper.findAll('button').find((b) => b.text() === '编辑')
+    await editButton!.trigger('click')
+    await wrapper.findComponent(EntryEditorModal).vm.$emit('firmware-uploaded')
+    await flushPromises()
+
+    expect(mockStatus).toHaveBeenCalledTimes(2)
+    expect(publishButton(wrapper)!.text()).toBe('发布')
+    expect(publishButton(wrapper)!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps local changes publishable when remote status is unavailable', async () => {
+    mockStatus.mockResolvedValue({
+      hasChanges: true,
+      changedPaths: ['cyc/new-firmware.bin'],
+      ahead: 0,
+      behind: 0,
+      diverged: false,
+      needsSync: false,
+      remoteStatusAvailable: false,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(publishButton(wrapper)!.text()).toBe('发布')
+    expect(publishButton(wrapper)!.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('已检测到本地改动，但暂时无法连接远端')
+  })
+
+  it('shows a status error instead of no changes when status loading fails', async () => {
+    mockStatus.mockRejectedValue(new ApiError(500, '获取发布状态失败'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(publishButton(wrapper)!.text()).toBe('状态异常')
+    expect(publishButton(wrapper)!.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('无法获取发布状态')
   })
 
   it('enables continuing publish when local commits are waiting to push', async () => {

@@ -28,13 +28,17 @@ func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "获取发布状态失败")
 		return
 	}
+	if status.RemoteStatusError != nil {
+		log.Printf("remote status check failed: %v", status.RemoteStatusError)
+	}
 	httputil.WriteJSON(w, map[string]any{
-		"hasChanges":   status.HasChanges(),
-		"changedPaths": status.ChangedPaths,
-		"ahead":        status.Ahead,
-		"behind":       status.Behind,
-		"diverged":     status.Diverged,
-		"needsSync":    status.NeedsSync,
+		"hasChanges":            status.HasChanges(),
+		"changedPaths":          status.ChangedPaths,
+		"ahead":                 status.Ahead,
+		"behind":                status.Behind,
+		"diverged":              status.Diverged,
+		"needsSync":             status.NeedsSync,
+		"remoteStatusAvailable": status.RemoteStatusAvailable,
 	})
 }
 
@@ -64,7 +68,7 @@ func (a *API) handlePublish(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "发布失败")
 		return
 	}
-	if !status.HasChanges() && status.Ahead == 0 {
+	if status.RemoteStatusAvailable && !status.HasChanges() && status.Ahead == 0 {
 		httputil.WriteError(w, http.StatusConflict, "没有可发布的改动")
 		return
 	}

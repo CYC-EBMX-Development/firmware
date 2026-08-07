@@ -24,6 +24,7 @@ const deleting = ref(false)
 
 const hasChanges = ref(false)
 const publishStatus = ref<StatusResult | null>(null)
+const publishStatusFailed = ref(false)
 const checkingPublish = ref(false)
 const confirmPublish = ref(false)
 const publishing = ref(false)
@@ -53,10 +54,12 @@ async function refreshPublishStatus() {
   try {
     const res = await api.status()
     publishStatus.value = res
+    publishStatusFailed.value = false
     hasChanges.value = res.hasChanges
     return canPublishFromStatus(res)
   } catch {
     publishStatus.value = null
+    publishStatusFailed.value = true
     hasChanges.value = false
     return false
   } finally {
@@ -92,14 +95,23 @@ const canPublish = computed(() => canPublishFromStatus(publishStatus.value))
 
 const publishButtonText = computed(() => {
   if (publishing.value) return '发布中…'
+  if (publishStatusFailed.value) return '状态异常'
   if (publishStatus.value?.ahead && !hasChanges.value) return '继续发布'
   if (hasChanges.value) return '发布'
   return '无改动'
 })
 
 const publishStatusText = computed(() => {
+  if (publishStatusFailed.value) {
+    return '无法获取发布状态，请检查后端服务后重试'
+  }
   const status = publishStatus.value
   if (!status) return ''
+  if (status.remoteStatusAvailable === false) {
+    return status.hasChanges
+      ? '已检测到本地改动，但暂时无法连接远端；发布时将重试'
+      : '暂时无法连接远端，无法确认是否有待推送提交'
+  }
   if (status.diverged) {
     return `远端已更新，本地有 ${status.ahead} 个待发布提交；发布时会先同步`
   }
@@ -264,6 +276,7 @@ async function doDelete() {
       :entry="editor.entry"
       @close="editor = null"
       @saved="onSaved"
+      @firmware-uploaded="refreshPublishStatus"
     />
 
     <BaseModal v-if="confirmDelete" title="确认删除条目" @close="confirmDelete = null">
