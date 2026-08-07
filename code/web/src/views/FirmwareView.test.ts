@@ -249,6 +249,16 @@ describe('FirmwareView publish flow', () => {
     expect(btn!.attributes('disabled')).toBeDefined()
   })
 
+  it('does not show firmware filename or MD5 columns in the list', async () => {
+    mockStatus.mockResolvedValue({ hasChanges: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const headers = wrapper.findAll('th').map((header) => header.text())
+    expect(headers).toEqual(['变体', '版本(latest)', '更新说明', '操作'])
+  })
+
   it('refreshes both firmware data and publish status from the toolbar', async () => {
     mockStatus.mockResolvedValue({ hasChanges: false })
 

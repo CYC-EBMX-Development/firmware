@@ -7,8 +7,6 @@ import { useFirmwareStore } from '@/stores/firmware'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
 import {
-  isBinName,
-  isLowerHexMd5,
   isYyyymmdd,
   suggestUpdateInfoName as deriveUpdateInfoName,
   validateEntry,
@@ -43,7 +41,6 @@ const form = reactive<FirmwareEntry>({
 const saving = ref(false)
 const showUpdateInfo = ref(false)
 
-const isMd5Valid = computed(() => isLowerHexMd5(form.md5))
 const isDateValid = computed(() => isYyyymmdd(form.latest))
 
 function onUploaded(res: UploadResult) {
@@ -120,32 +117,18 @@ function suggestUpdateInfoName() {
     <div class="field">
       <label>固件上传</label>
       <FirmwareUploader @uploaded="onUploaded" />
-    </div>
-
-    <div class="row">
-      <div class="field" style="flex: 1">
-        <label>
-          固件文件名 (url)
-          <span v-if="form.url && !isBinName(form.url)" class="bad">需 .bin</span>
-        </label>
-        <input v-model="form.url" class="mono" placeholder="xxx.bin" />
-      </div>
-      <div class="field" style="width: 140px">
-        <label>
-          版本日期 (latest)
-          <span v-if="form.latest && !isDateValid" class="bad">YYYYMMDD</span>
-        </label>
-        <input v-model="form.latest" class="mono" placeholder="20260630" maxlength="8" />
+      <div v-if="form.url" class="firmware-name">
+        <span class="muted">文件名：</span>
+        <span class="mono">{{ form.url }}</span>
       </div>
     </div>
 
     <div class="field">
       <label>
-        MD5
-        <span v-if="form.md5 && !isMd5Valid" class="bad">须为32位小写十六进制</span>
-        <span v-else-if="isMd5Valid" class="ok">✓</span>
+        版本日期 (latest)
+        <span v-if="form.latest && !isDateValid" class="bad">YYYYMMDD</span>
       </label>
-      <input v-model="form.md5" class="mono" placeholder="上传后自动回填，或手动填写" />
+      <input v-model="form.latest" class="mono" placeholder="20260630" maxlength="8" />
     </div>
 
     <div class="field">
@@ -191,12 +174,12 @@ function suggestUpdateInfoName() {
   margin-left: 6px;
 }
 
-.ok {
-  color: var(--success);
-  margin-left: 6px;
-}
-
 .ui-actions {
   margin-top: 8px;
+}
+
+.firmware-name {
+  margin-top: 8px;
+  font-size: 13px;
 }
 </style>

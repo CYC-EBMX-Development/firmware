@@ -240,8 +240,6 @@ async function doDelete() {
           <tr>
             <th>变体</th>
             <th>版本(latest)</th>
-            <th>固件文件 (url)</th>
-            <th>MD5</th>
             <th>更新说明</th>
             <th class="actions-col">操作</th>
           </tr>
@@ -250,8 +248,6 @@ async function doDelete() {
           <tr v-for="r in g.variants" :key="r.variant">
             <td><span class="tag">{{ r.variant }}</span></td>
             <td class="mono">{{ r.entry.latest }}</td>
-            <td class="mono ellipsis" :title="r.entry.url">{{ r.entry.url }}</td>
-            <td class="mono ellipsis md5" :title="r.entry.md5">{{ r.entry.md5 }}</td>
             <td>
               <span v-if="r.entry.updateInfoFile" class="mono ellipsis" :title="r.entry.updateInfoFile">
                 {{ r.entry.updateInfoFile }}
@@ -409,11 +405,6 @@ tbody tr:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.md5 {
-  max-width: 140px;
-  color: var(--muted);
 }
 
 .actions-col {
