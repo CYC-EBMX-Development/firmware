@@ -249,6 +249,22 @@ describe('FirmwareView publish flow', () => {
     expect(btn!.attributes('disabled')).toBeDefined()
   })
 
+  it('refreshes both firmware data and publish status from the toolbar', async () => {
+    mockStatus.mockResolvedValue({ hasChanges: false })
+
+    const wrapper = mountView()
+    await flushPromises()
+    mockLoad.mockClear()
+    mockStatus.mockClear()
+
+    const refreshButton = wrapper.findAll('button').find((b) => b.text() === '刷新')
+    await refreshButton!.trigger('click')
+    await flushPromises()
+
+    expect(mockLoad).toHaveBeenCalledTimes(1)
+    expect(mockStatus).toHaveBeenCalledTimes(1)
+  })
+
   it('refreshes publish status after firmware upload in the editor', async () => {
     mockStatus
       .mockResolvedValueOnce({ hasChanges: false })

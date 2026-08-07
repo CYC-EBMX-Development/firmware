@@ -49,6 +49,10 @@ async function reload() {
   }
 }
 
+async function refreshAll() {
+  await Promise.all([reload(), refreshPublishStatus()])
+}
+
 async function refreshPublishStatus() {
   checkingPublish.value = true
   try {
@@ -211,7 +215,7 @@ async function doDelete() {
       <span class="muted count">{{ store.rows.length }} 条 · {{ store.devices.length }} 设备</span>
       <span class="spacer"></span>
       <input v-model="search" class="search" placeholder="搜索设备 / 变体 / 文件名" />
-      <button class="ghost" @click="reload">刷新</button>
+      <button class="ghost" @click="refreshAll">刷新</button>
       <button class="primary" @click="openCreate">+ 新增条目</button>
       <button
         class="primary publish-btn"
