@@ -56,6 +56,7 @@ func (a *API) Routes() http.Handler {
 	protected.HandleFunc("PUT /api/firmware/entry", a.handleUpsertEntry)
 	protected.HandleFunc("DELETE /api/firmware/entry", a.handleDeleteEntry)
 	protected.HandleFunc("POST /api/firmware/upload", a.handleUpload)
+	protected.HandleFunc("DELETE /api/firmware/upload", a.handleDeleteUploadedFirmware)
 	protected.HandleFunc("GET /api/updateinfo", a.handleGetUpdateInfo)
 	protected.HandleFunc("PUT /api/updateinfo", a.handlePutUpdateInfo)
 	protected.HandleFunc("GET /api/branches", a.handleBranches)

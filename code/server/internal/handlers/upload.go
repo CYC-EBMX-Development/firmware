@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,6 +75,36 @@ func (a *API) handleUpload(w http.ResponseWriter, r *http.Request) {
 		"md5":  md5sum,
 		"size": size,
 	})
+}
+
+type deleteUploadedFirmwareReq struct {
+	File string `json:"file"`
+}
+
+func (a *API) handleDeleteUploadedFirmware(w http.ResponseWriter, r *http.Request) {
+	var req deleteUploadedFirmwareReq
+	if !httputil.DecodeJSON(w, r, &req) {
+		return
+	}
+	if err := validateBinName(req.File); err != nil {
+		httputil.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	deleted, err := a.fw.DeleteUnreferencedFirmware(req.File)
+	if errors.Is(err, firmware.ErrFileReferenced) {
+		httputil.WriteError(w, http.StatusConflict, "firmware file is already referenced by an entry")
+		return
+	}
+	if err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !deleted {
+		httputil.WriteError(w, http.StatusNotFound, "firmware file not found")
+		return
+	}
+	httputil.WriteJSON(w, map[string]string{"file": req.File})
 }
 
 func validateBinName(name string) error {

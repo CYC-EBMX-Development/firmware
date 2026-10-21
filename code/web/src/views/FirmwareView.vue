@@ -277,6 +277,7 @@ async function doDelete() {
       @close="editor = null"
       @saved="onSaved"
       @firmware-uploaded="refreshPublishStatus"
+      @firmware-deleted="refreshPublishStatus"
     />
 
     <BaseModal v-if="confirmDelete" title="确认删除条目" @close="confirmDelete = null">

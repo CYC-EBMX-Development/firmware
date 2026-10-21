@@ -15,9 +15,11 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -25,6 +27,8 @@ const (
 	jsonFile = "firmware.json"
 	md5File  = "firmware.md5"
 )
+
+var ErrFileReferenced = errors.New("file is referenced by firmware metadata")
 
 // Entry is a single firmware record for a device/variant.
 type Entry struct {
@@ -131,6 +135,25 @@ func (s *Store) DeleteEntry(device, variant string) (*Document, *DeleteResult, e
 		}
 	}
 	return doc, res, nil
+}
+
+// DeleteUnreferencedFirmware removes an uploaded .bin only when no firmware
+// entry references it.
+func (s *Store) DeleteUnreferencedFirmware(name string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if name != filepath.Base(name) || name == "" || name == ".." || !strings.HasSuffix(name, ".bin") {
+		return false, fmt.Errorf("refusing to delete invalid firmware file %q", name)
+	}
+	doc, err := s.readLocked()
+	if err != nil {
+		return false, err
+	}
+	if referencedFiles(doc)[name] {
+		return false, fmt.Errorf("%w: %q", ErrFileReferenced, name)
+	}
+	return s.deleteFileLocked(name)
 }
 
 // referencedFiles returns the set of url / updateInfoFile names still used by

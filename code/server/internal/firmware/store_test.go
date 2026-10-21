@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -147,5 +148,51 @@ func TestDeleteEntryNotFound(t *testing.T) {
 	}
 	if res.DeletedFiles == nil {
 		t.Fatal("expected DeletedFiles to be an empty slice, got nil")
+	}
+}
+
+func TestDeleteUnreferencedFirmware(t *testing.T) {
+	s := newTempStore(t, map[string]string{"pending.bin": "binary"})
+
+	deleted, err := s.DeleteUnreferencedFirmware("pending.bin")
+	if err != nil {
+		t.Fatalf("delete uploaded firmware: %v", err)
+	}
+	if !deleted {
+		t.Fatal("expected uploaded firmware to be deleted")
+	}
+	if fileExists(s.dir, "pending.bin") {
+		t.Fatal("pending.bin should have been deleted")
+	}
+}
+
+func TestDeleteUnreferencedFirmwareRejectsReferencedFile(t *testing.T) {
+	s := newTempStore(t, map[string]string{"released.bin": "binary"})
+	if _, err := s.UpsertEntry("DEV", "Normal", Entry{
+		Latest: "20260630",
+		URL:    "released.bin",
+		MD5:    "445004340558eb8b81a12daf7d12b1c8",
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	deleted, err := s.DeleteUnreferencedFirmware("released.bin")
+	if !errors.Is(err, ErrFileReferenced) {
+		t.Fatalf("expected ErrFileReferenced, got %v", err)
+	}
+	if deleted {
+		t.Fatal("referenced firmware must not be deleted")
+	}
+	if !fileExists(s.dir, "released.bin") {
+		t.Fatal("released.bin must be kept")
+	}
+}
+
+func TestDeleteUnreferencedFirmwareRejectsUnsafeNames(t *testing.T) {
+	s := newTempStore(t, nil)
+	for _, name := range []string{"../outside.bin", "firmware.json", "note.json", ""} {
+		if _, err := s.DeleteUnreferencedFirmware(name); err == nil {
+			t.Fatalf("expected %q to be rejected", name)
+		}
 	}
 }

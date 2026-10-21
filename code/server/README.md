@@ -47,6 +47,7 @@ FW_USERNAME=admin FW_PASSWORD=你的密码 FW_AUTH_SECRET=随机串 FW_GIT_TOKEN
 | PUT | `/api/firmware/entry` | 新增/更新条目（自动同步 firmware.md5） |
 | DELETE | `/api/firmware/entry` | 删除条目（级联删除关联 .bin/updateInfoFile，自动同步 firmware.md5） |
 | POST | `/api/firmware/upload` | 上传 .bin，返回 md5/url |
+| DELETE | `/api/firmware/upload` | 删除尚未被固件条目引用的已上传 .bin |
 | GET | `/api/updateinfo?file=` | 读取更新说明 |
 | PUT | `/api/updateinfo` | 写入更新说明（中英必填） |
 | GET | `/api/branches` | 可发布分支与默认值（仅 `test`） |

@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import BaseModal from './BaseModal.vue'
 import FirmwareUploader from './FirmwareUploader.vue'
 import UpdateInfoEditor from './UpdateInfoEditor.vue'
+import { api } from '@/api'
 import { useFirmwareStore } from '@/stores/firmware'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'saved'): void
   (e: 'firmware-uploaded'): void
+  (e: 'firmware-deleted'): void
 }>()
 
 const store = useFirmwareStore()
@@ -40,14 +42,40 @@ const form = reactive<FirmwareEntry>({
 
 const saving = ref(false)
 const showUpdateInfo = ref(false)
+const uploadedFirmware = ref<UploadResult | null>(null)
+const showDeleteUploadedConfirm = ref(false)
+const deletingUploaded = ref(false)
 
 const isDateValid = computed(() => isYyyymmdd(form.latest))
 
 function onUploaded(res: UploadResult) {
   form.url = res.url
   form.md5 = res.md5
+  uploadedFirmware.value = res
   toast.success(`上传成功，已回填 MD5（${(res.size / 1024).toFixed(0)} KB）`)
   emit('firmware-uploaded')
+}
+
+async function deleteUploadedFirmware() {
+  const uploaded = uploadedFirmware.value
+  if (!uploaded || deletingUploaded.value) return
+
+  deletingUploaded.value = true
+  try {
+    await api.deleteUploadedFirmware({ file: uploaded.url })
+    if (form.url === uploaded.url) {
+      form.url = ''
+      form.md5 = ''
+    }
+    uploadedFirmware.value = null
+    showDeleteUploadedConfirm.value = false
+    toast.success('已删除上传的固件')
+    emit('firmware-deleted')
+  } catch (e) {
+    toast.error(e instanceof ApiError ? e.message : '删除已上传固件失败')
+  } finally {
+    deletingUploaded.value = false
+  }
 }
 
 function validate(): string | null {
@@ -116,10 +144,23 @@ function suggestUpdateInfoName() {
 
     <div class="field">
       <label>固件上传</label>
-      <FirmwareUploader @uploaded="onUploaded" />
+      <FirmwareUploader
+        v-if="mode === 'edit' || !uploadedFirmware"
+        @uploaded="onUploaded"
+      />
       <div v-if="form.url" class="firmware-name">
-        <span class="muted">文件名：</span>
-        <span class="mono">{{ form.url }}</span>
+        <div>
+          <span class="muted">文件名：</span>
+          <span class="mono">{{ form.url }}</span>
+        </div>
+        <button
+          v-if="mode === 'create' && uploadedFirmware"
+          class="danger"
+          type="button"
+          @click="showDeleteUploadedConfirm = true"
+        >
+          删除已上传固件
+        </button>
       </div>
     </div>
 
@@ -165,6 +206,27 @@ function suggestUpdateInfoName() {
       @close="showUpdateInfo = false"
     />
   </BaseModal>
+
+  <BaseModal
+    v-if="showDeleteUploadedConfirm"
+    title="确认删除已上传固件"
+    :close-on-overlay="false"
+    @close="showDeleteUploadedConfirm = false"
+  >
+    <p>
+      确定删除尚未保存到固件条目的
+      <strong class="mono">{{ uploadedFirmware?.url }}</strong> 吗？
+    </p>
+    <p class="muted">该操作只删除本次上传的固件文件，不会删除已提交的固件条目。</p>
+    <template #footer>
+      <button class="ghost" :disabled="deletingUploaded" @click="showDeleteUploadedConfirm = false">
+        取消
+      </button>
+      <button class="danger" :disabled="deletingUploaded" @click="deleteUploadedFirmware">
+        {{ deletingUploaded ? '删除中…' : '确认删除' }}
+      </button>
+    </template>
+  </BaseModal>
 </template>
 
 <style scoped>
@@ -181,5 +243,9 @@ function suggestUpdateInfoName() {
 .firmware-name {
   margin-top: 8px;
   font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 </style>

@@ -51,6 +51,14 @@ export interface UploadResult {
   size: number
 }
 
+export interface DeleteUploadedFirmwareRequest {
+  file: string
+}
+
+export interface DeleteUploadedFirmwareResult {
+  file: string
+}
+
 // Multilingual update info: each field is langCode -> text.
 export type LangMap = Record<string, string>
 

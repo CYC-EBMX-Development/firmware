@@ -2,6 +2,8 @@ import { apiGet, apiSend, apiUpload } from './client'
 import type {
   DeleteEntryRequest,
   DeleteEntryResult,
+  DeleteUploadedFirmwareRequest,
+  DeleteUploadedFirmwareResult,
   FirmwareResult,
   LoginResult,
   MeResult,
@@ -32,6 +34,8 @@ export const api = {
   // Upload
   upload: (file: File, onProgress?: (pct: number) => void) =>
     apiUpload<UploadResult>('/api/firmware/upload', file, onProgress),
+  deleteUploadedFirmware: (req: DeleteUploadedFirmwareRequest) =>
+    apiSend<DeleteUploadedFirmwareResult>('DELETE', '/api/firmware/upload', req),
 
   // Update info
   getUpdateInfo: (file: string) =>
