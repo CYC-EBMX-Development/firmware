@@ -1,7 +1,0 @@
-# Compiled server binary
-/fwserver
-fwserver
-*.exe
-
-# Local env file (never commit secrets/tokens)
-.env
