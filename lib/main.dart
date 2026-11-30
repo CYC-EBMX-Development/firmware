@@ -147,8 +147,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   bool _hasSavedToken = false;
   bool _busy = false;
   bool _synced = false;
-  bool _snapshotWarningDismissed = false;
-  final _notices = <EntryKey?, FirmwareNotice>{};
+  final _notices = FirmwareNotices();
 
   FirmwareWorkspace get _workspace =>
       FirmwareWorkspace(_root!, _branch, identity: _identity);
@@ -161,16 +160,14 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   @override
   void dispose() {
+    _notices.dispose();
     _client.close();
     super.dispose();
   }
 
   Future<void> _run(Future<void> Function() action, {EntryKey? target}) async {
     if (_busy) return;
-    setState(() {
-      _busy = true;
-      _notices.remove(target);
-    });
+    setState(() => _busy = true);
     try {
       await action();
     } on AuthorizationRequired catch (error) {
@@ -202,7 +199,16 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   }
 
   void _notify(NoticeKind kind, String text, {EntryKey? target}) {
-    _notices[target] = (kind: kind, text: text);
+    if (!mounted) return;
+    final scope = [
+      if (_identity != null) _branch.label,
+      if (target != null) '${target.device} / ${target.variant}',
+    ];
+    _notices.show((
+      kind: kind,
+      text: text,
+      scope: scope.isEmpty ? null : scope.join(' · '),
+    ));
   }
 
   Future<void> _start() => _run(() async {
@@ -273,8 +279,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _identity = null;
     _snapshot = null;
     _synced = false;
-    _snapshotWarningDismissed = false;
-    _notices.clear();
+    if (mounted) _notices.dismiss();
   }
 
   Future<void> _readCachedAfter(FirmwareProblem original) async {
@@ -289,7 +294,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   Future<void> _sync() async {
     _synced = false;
-    _snapshotWarningDismissed = true;
     try {
       final snapshot = await _workspace.sync();
       _snapshot = snapshot;
@@ -305,7 +309,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     } on AuthorizationRequired {
       rethrow;
     } on FirmwareProblem catch (original) {
-      _snapshotWarningDismissed = false;
       await _readCachedAfter(original);
       rethrow;
     }
@@ -316,7 +319,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       _branch = branch;
       _snapshot = null;
       _synced = false;
-      _notices.clear();
+      _notices.dismiss();
     });
     await _sync();
   });
@@ -412,11 +415,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       '撤销更改',
     )) {
       _snapshot = await _workspace.discardChange(change);
-      _notify(
-        NoticeKind.success,
-        '已撤销 ${change.target.device} / ${change.target.variant} 的更改。',
-        target: change.target,
-      );
+      _notify(NoticeKind.success, '已撤销此条目的更改。', target: change.target);
     }
   }, target: change.target);
 
@@ -479,11 +478,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         );
       }
       _synced = true;
-      _notify(
-        NoticeKind.success,
-        '已将 ${change.target.device} / ${change.target.variant} 上传到 ${_branch.name}。',
-        target: change.target,
-      );
+      _notify(NoticeKind.success, '已上传此条目。', target: change.target);
     } on AuthorizationRequired {
       rethrow;
     } on ReviewRequired catch (original) {
@@ -492,7 +487,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     } on FirmwareProblem catch (original) {
       if (possibleRemoteChange) {
         _synced = false;
-        _snapshotWarningDismissed = false;
         await _readCachedAfter(original);
       }
       rethrow;
@@ -503,71 +497,27 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   Widget build(BuildContext context) {
     final snapshot = _snapshot;
     final workspaceReady = _identity != null && _gitReady;
-    final pageNotices = _notices.entries.where((entry) {
-      final target = entry.key;
-      return target == null ||
-          snapshot == null ||
-          (snapshot.manifest.entry(target) == null &&
-              !snapshot.changes.containsKey(target));
-    });
-    final showSnapshotWarning =
-        workspaceReady &&
-        snapshot != null &&
-        !_synced &&
-        !_snapshotWarningDismissed;
     return FirmwareDesktopScaffold(
       onManageToken: _busy ? null : _manageToken,
       appearance: widget.appearance,
-      body: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (workspaceReady) _workspaceHeader(snapshot),
-            if (_busy) const LinearProgressIndicator(),
-            if (pageNotices.isNotEmpty || showSnapshotWarning)
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: constraints.maxHeight / 3,
-                ),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 8,
-                    children: [
-                      for (final entry in pageNotices)
-                        NoticeBanner(
-                          key: ValueKey(entry.key),
-                          notice: entry.value,
-                          onClose: () =>
-                              setState(() => _notices.remove(entry.key)),
-                        ),
-                      if (showSnapshotWarning)
-                        NoticeBanner(
-                          notice: (
-                            kind: NoticeKind.warning,
-                            text: '正在显示本地快照，尚未同步远端。',
-                          ),
-                          onClose: () =>
-                              setState(() => _snapshotWarningDismissed = true),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            Expanded(
-              child: !workspaceReady
-                  ? _loginPanel()
-                  : snapshot == null
-                  ? Center(
-                      child: Text(
-                        _busy ? '正在同步 ${_branch.name}…' : '没有可显示的固件快照。',
-                      ),
-                    )
-                  : _devices(snapshot),
-            ),
-          ],
-        ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FirmwareNoticeArea(notices: _notices),
+          if (workspaceReady) _workspaceHeader(snapshot),
+          if (_busy) const LinearProgressIndicator(),
+          Expanded(
+            child: !workspaceReady
+                ? _loginPanel()
+                : snapshot == null
+                ? Center(
+                    child: Text(
+                      _busy ? '正在同步 ${_branch.name}…' : '没有可显示的固件快照。',
+                    ),
+                  )
+                : _devices(snapshot),
+          ),
+        ],
       ),
     );
   }
@@ -767,8 +717,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           change != null &&
           !pending &&
           change.baseRevision != snapshot.revision,
-      notice: _notices[target],
-      onCloseNotice: () => setState(() => _notices.remove(target)),
       onFirmware: canEdit
           ? () => _chooseBinary(EditKind.update, target: target)
           : null,
@@ -792,8 +740,6 @@ class FirmwareEntryRow extends StatelessWidget {
     required this.change,
     required this.status,
     required this.outOfDate,
-    required this.notice,
-    required this.onCloseNotice,
     required this.onFirmware,
     required this.onDate,
     required this.onDiscard,
@@ -805,8 +751,6 @@ class FirmwareEntryRow extends StatelessWidget {
   final FirmwareChange? change;
   final WorkspaceStatus status;
   final bool outOfDate;
-  final FirmwareNotice? notice;
-  final VoidCallback onCloseNotice;
   final VoidCallback? onFirmware;
   final VoidCallback? onDate;
   final VoidCallback? onDiscard;
@@ -870,11 +814,6 @@ class FirmwareEntryRow extends StatelessWidget {
               ' · ${changed.filename ?? entry?.filename ?? '固件不可用'}',
             ),
           if (outOfDate) const Text('分支已更新，上传前请检查当前值。'),
-          if (notice case final notification?)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: NoticeBanner(notice: notification, onClose: onCloseNotice),
-            ),
           const SizedBox(height: 4),
           Wrap(
             spacing: 8,

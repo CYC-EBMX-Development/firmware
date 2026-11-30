@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -6,13 +8,109 @@ import 'firmware.dart';
 
 enum NoticeKind { error, warning, success, info }
 
-typedef FirmwareNotice = ({NoticeKind kind, String text});
+typedef FirmwareNotice = ({NoticeKind kind, String text, String? scope});
+
+class FirmwareNotices extends ChangeNotifier {
+  static const _duration = Duration(seconds: 3);
+  static const _limit = 20;
+
+  final _recent = <FirmwareNotice>[];
+  FirmwareNotice? _current;
+  Timer? _timer;
+
+  FirmwareNotice? get current => _current;
+  List<FirmwareNotice> get recent => List.unmodifiable(_recent);
+
+  void show(FirmwareNotice notice) {
+    _timer?.cancel();
+    _current = notice;
+    _recent.insert(0, notice);
+    if (_recent.length > _limit) _recent.removeLast();
+    _timer = Timer(_duration, dismiss);
+    notifyListeners();
+  }
+
+  void dismiss() {
+    _timer?.cancel();
+    _timer = null;
+    if (_current == null) return;
+    _current = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+class FirmwareNoticeArea extends StatelessWidget {
+  const FirmwareNoticeArea({super.key, required this.notices});
+
+  final FirmwareNotices notices;
+
+  void _openHistory(BuildContext context, List<FirmwareNotice> recent) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('最近通知'),
+        content: SizedBox(
+          width: 540,
+          child: recent.isEmpty
+              ? const Text('本次运行还没有通知。')
+              : ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+                  ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: recent.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, index) =>
+                        NoticeBanner(notice: recent[index]),
+                  ),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: notices,
+    builder: (context, _) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              onPressed: () => _openHistory(context, notices.recent),
+              icon: const Icon(Icons.notifications_outlined),
+              label: const Text('最近通知'),
+            ),
+          ),
+          if (notices.current case final notice?)
+            NoticeBanner(notice: notice, onClose: notices.dismiss),
+        ],
+      ),
+    ),
+  );
+}
 
 class NoticeBanner extends StatelessWidget {
-  const NoticeBanner({super.key, required this.notice, required this.onClose});
+  const NoticeBanner({super.key, required this.notice, this.onClose});
 
   final FirmwareNotice notice;
-  final VoidCallback onClose;
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -44,9 +142,13 @@ class NoticeBanner extends StatelessWidget {
         colors.onSecondaryContainer,
       ),
     };
+    final details = SelectableText(
+      notice.text,
+      style: theme.textTheme.bodyMedium?.copyWith(color: ink),
+    );
     return Semantics(
       container: true,
-      liveRegion: true,
+      liveRegion: onClose != null,
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: fill,
@@ -70,31 +172,29 @@ class NoticeBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        title,
+                        notice.scope == null
+                            ? title
+                            : '$title · ${notice.scope}',
                         style: theme.textTheme.titleSmall?.copyWith(color: ink),
                       ),
                       const SizedBox(height: 2),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 76),
-                        child: SingleChildScrollView(
-                          child: SelectableText(
-                            notice.text,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: ink,
-                            ),
-                          ),
+                      if (onClose != null)
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 76),
+                          child: SingleChildScrollView(child: details),
                         ),
-                      ),
+                      if (onClose == null) details,
                     ],
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: '关闭通知：$title',
-                color: ink,
-                onPressed: onClose,
-                icon: const Icon(Icons.close, size: 20),
-              ),
+              if (onClose != null)
+                IconButton(
+                  tooltip: '关闭通知：$title',
+                  color: ink,
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close, size: 20),
+                ),
             ],
           ),
         ),
@@ -270,25 +370,34 @@ class AppearanceSelector extends StatelessWidget {
   final String? problem;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    leading: const Icon(Icons.brightness_6_outlined),
-    title: const Text('外观'),
-    subtitle: Column(
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
       children: [
-        DropdownButton<ThemeMode>(
-          isExpanded: true,
-          value: mode,
-          items: const [
-            DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
-            DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
-            DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
+        Text('外观', style: Theme.of(context).textTheme.titleSmall),
+        SegmentedButton<ThemeMode>(
+          expandedInsets: EdgeInsets.zero,
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 4),
+            ),
+          ),
+          selected: {mode},
+          segments: const [
+            ButtonSegment(
+              value: ThemeMode.system,
+              label: Text('系统'),
+              tooltip: '跟随系统',
+            ),
+            ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+            ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
           ],
-          onChanged: onChanged == null
+          onSelectionChanged: onChanged == null
               ? null
-              : (value) {
-                  if (value != null) onChanged!(value);
-                },
+              : (value) => onChanged!(value.single),
         ),
         if (problem case final text?)
           Semantics(

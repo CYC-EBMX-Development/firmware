@@ -30,15 +30,13 @@ void main() {
         tester.element(find.byType(FirmwareDesktopScaffold)),
       ).brightness;
       Future<void> select(String label) async {
-        await tester.tap(find.byType(DropdownButton<ThemeMode>));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(label).last);
+        await tester.tap(find.text(label));
         await tester.pumpAndSettle();
       }
 
       await tester.pumpWidget(const FirmwareTool());
       await tester.pumpAndSettle();
-      expect(find.text('跟随系统'), findsOneWidget);
+      expect(find.text('系统'), findsOneWidget);
       expect(brightness(), Brightness.dark);
       await select('浅色');
       expect(brightness(), Brightness.light);
@@ -54,16 +52,27 @@ void main() {
       await tester.pumpAndSettle();
       await select('深色');
       expect(brightness(), Brightness.dark);
-      await select('跟随系统');
+      await select('系统');
       expect(brightness(), Brightness.light);
       dispatcher.platformBrightnessTestValue = Brightness.dark;
       await tester.pumpAndSettle();
       expect(brightness(), Brightness.dark);
+
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 500);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DrawerButton));
+      await tester.pumpAndSettle();
+      await select('浅色');
+      expect(brightness(), Brightness.light);
+      expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'a global notice persists, closes, and reappears when the error recurs',
+    'startup errors use the top notice area and stay in history after closing',
     (tester) async {
       const channel = MethodChannel(
         'plugins.it_nomads.com/flutter_secure_storage',
@@ -77,12 +86,21 @@ void main() {
       await tester.pumpAndSettle();
 
       final close = find.byTooltip('关闭通知：操作失败');
-      expect(close, findsOneWidget);
-      await tester.pump(const Duration(minutes: 1));
-      expect(close, findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(FirmwareNoticeArea), matching: close),
+        findsOneWidget,
+      );
       await tester.tap(close);
       await tester.pumpAndSettle();
       expect(close, findsNothing);
+      await tester.tap(find.text('最近通知'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('fixture-storage-error', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('重新检查 Git 和本地授权'));
       await tester.pumpAndSettle();
       expect(close, findsOneWidget);
@@ -186,8 +204,6 @@ void main() {
                       change: pending,
                       status: WorkspaceStatus.current,
                       outOfDate: false,
-                      notice: null,
-                      onCloseNotice: () {},
                       onFirmware: () => actions.add('firmware $variant'),
                       onDate: () => actions.add('date $variant'),
                       onPublish: () => actions.add('publish $variant'),
@@ -226,7 +242,7 @@ void main() {
   );
 
   testWidgets(
-    'closing a row notice does not dismiss another row or enable upload',
+    'a replacement notice gets three full seconds in the same position',
     (tester) async {
       const FirmwareChange change = (
         kind: EditKind.update,
@@ -237,48 +253,67 @@ void main() {
         baseRevision: 'old',
         pendingCommit: null,
       );
-      final failedRows = {'Normal', 'Pro'};
+      final notices = FirmwareNotices();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: StatefulBuilder(
-              builder: (context, setState) => ListView(
-                children: [
-                  for (final variant in ['Normal', 'Pro'])
-                    FirmwareEntryRow(
-                      key: ValueKey(variant),
-                      variant: variant,
-                      current: null,
-                      change: change,
-                      status: WorkspaceStatus.current,
-                      outOfDate: false,
-                      notice: failedRows.contains(variant)
-                          ? (kind: NoticeKind.error, text: '$variant 同步失败')
-                          : null,
-                      onCloseNotice: () =>
-                          setState(() => failedRows.remove(variant)),
-                      onFirmware: null,
-                      onDate: null,
-                      onPublish: null,
-                      onDiscard: null,
-                    ),
-                ],
-              ),
+            body: Column(
+              children: [
+                FirmwareNoticeArea(notices: notices),
+                const Text('本地快照'),
+                const FirmwareEntryRow(
+                  variant: 'Normal',
+                  current: null,
+                  change: change,
+                  status: WorkspaceStatus.current,
+                  outOfDate: false,
+                  onFirmware: null,
+                  onDate: null,
+                  onPublish: null,
+                  onDiscard: null,
+                ),
+              ],
             ),
           ),
         ),
       );
-      Finder inNormal(Finder finder) => find.descendant(
-        of: find.byKey(const ValueKey('Normal')),
-        matching: finder,
+      final banner = find.byType(NoticeBanner);
+      notices.show((
+        kind: NoticeKind.error,
+        text: '分支同步失败',
+        scope: 'test · 测试',
+      ));
+      await tester.pump();
+      final position = tester.getTopLeft(banner);
+      await tester.pump(const Duration(seconds: 2));
+      notices.show((
+        kind: NoticeKind.warning,
+        text: '需重新审阅',
+        scope: 'test · 测试 · Controller / Normal',
+      ));
+      await tester.pump();
+      expect(banner, findsOneWidget);
+      expect(tester.getTopLeft(banner), position);
+      expect(
+        find.text('请注意 · test · 测试 · Controller / Normal'),
+        findsOneWidget,
       );
-      final upload = inNormal(find.widgetWithText(FilledButton, '上传'));
+      await tester.pump(const Duration(milliseconds: 2999));
+      expect(banner, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(banner, findsNothing);
+      expect(find.text('本地快照'), findsOneWidget);
+      final upload = find.widgetWithText(FilledButton, '上传');
       expect(tester.widget<FilledButton>(upload).onPressed, isNull);
-      await tester.tap(inNormal(find.byTooltip('关闭通知：操作失败')));
-      await tester.pumpAndSettle();
-      expect(find.text('Normal 同步失败'), findsNothing);
-      expect(find.text('Pro 同步失败'), findsOneWidget);
-      expect(tester.widget<FilledButton>(upload).onPressed, isNull);
+      expect(notices.recent.map((notice) => notice.text), ['需重新审阅', '分支同步失败']);
+      for (var index = 0; index < 21; index++) {
+        notices.show((kind: NoticeKind.info, text: '$index', scope: null));
+      }
+      expect(notices.recent.map((notice) => notice.text), [
+        for (var index = 20; index > 0; index--) '$index',
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      notices.dispose();
     },
   );
 
