@@ -32,6 +32,11 @@
       "latest": "20261119",
       "url": "X9KV3-261119.bin",
       "md5": "fe19276da3be449d991e33c5aa8a77cb"
+    },
+    "Jap": {
+      "latest": "20261105",
+      "url": "X-9000 V3 20261105.bin",
+      "md5": "c3dbc4c37a72140c9bd9eae3f4cf530b"
     }
   }
 }
