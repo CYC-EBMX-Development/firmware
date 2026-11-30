@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:firmware_tool/firmware.dart';
@@ -79,45 +80,42 @@ void main() {
     },
   );
 
-  test(
-    'distinguishes expired credentials, SSO, limits and denied repository access',
-    () async {
-      var failedPath = '/user';
-      var status = 401;
-      var headers = <String, String>{};
-      final auth = GitHubAuth(
-        MockClient(
-          (request) async => request.url.path == failedPath
-              ? http.Response(
-                  'Untrusted response with $_classic',
-                  status,
-                  headers: headers,
-                )
-              : _defaultResponse(request.url.path),
-        ),
-        _tokens,
-      );
+  test('distinguishes expired credentials, SSO, limits and denied repository access', () async {
+    var failedPath = '/user';
+    var status = 401;
+    var headers = <String, String>{};
+    final auth = GitHubAuth(
+      MockClient(
+        (request) async => request.url.path == failedPath
+            ? http.Response(
+                'Untrusted response with $_classic',
+                status,
+                headers: headers,
+              )
+            : _defaultResponse(request.url.path),
+      ),
+      _tokens,
+    );
 
-      await expectLater(
-        auth.verify(_classic),
-        throwsA(allOf(isA<AuthorizationRequired>(), _problem('已过期或已撤销'))),
-      );
+    await expectLater(
+      auth.verify(_classic),
+      throwsA(allOf(isA<AuthorizationRequired>(), _problem('已过期或已撤销'))),
+    );
 
-      failedPath = _path;
-      status = 403;
-      headers = {'x-github-sso': 'required; url=https://example.invalid'};
-      await expectLater(auth.verify(_classic), throwsA(_problem('配置 SSO')));
+    failedPath = _path;
+    status = 403;
+    headers = {'x-github-sso': 'required; url=https://example.invalid'};
+    await expectLater(auth.verify(_classic), throwsA(_problem('配置 SSO')));
 
-      headers = {'x-ratelimit-remaining': '0'};
-      await expectLater(auth.verify(_classic), throwsA(_problem('稍后重试')));
+    headers = {'x-ratelimit-remaining': '0'};
+    await expectLater(auth.verify(_classic), throwsA(_problem('稍后重试')));
 
-      headers = {};
-      await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 403')));
-      failedPath = _testRef;
-      status = 404;
-      await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 404')));
-    },
-  );
+    headers = {};
+    await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 403')));
+    failedPath = _testRef;
+    status = 404;
+    await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 404')));
+  });
 
   test(
     'requires an explicit push permission from the target repository',
@@ -142,38 +140,35 @@ void main() {
     },
   );
 
-  test(
-    'failed replacement leaves the saved PAT intact; verified replacement can be read and cleared',
-    () async {
-      const oldDeviceKey = 'firmware-tool-device-token:fixture';
-      FlutterSecureStorage.setMockInitialValues({
-        oldDeviceKey: 'old-device-value',
-      });
-      expect(await _tokens.read(), isNull);
-      final auth = GitHubAuth(
-        MockClient((request) async {
-          if (request.headers['authorization'] == 'Bearer ghp_revoked') {
-            return http.Response('', 401);
-          }
-          return _defaultResponse(request.url.path);
-        }),
-        _tokens,
-      );
+  test('failed replacement leaves the saved PAT intact; verified replacement can be read and cleared', () async {
+    const oldDeviceKey = 'firmware-tool-device-token:fixture';
+    FlutterSecureStorage.setMockInitialValues({
+      oldDeviceKey: 'old-device-value',
+    });
+    expect(await _tokens.read(), isNull);
+    final auth = GitHubAuth(
+      MockClient((request) async {
+        if (request.headers['authorization'] == 'Bearer ghp_revoked') {
+          return http.Response('', 401);
+        }
+        return _defaultResponse(request.url.path);
+      }),
+      _tokens,
+    );
 
-      await auth.verifyAndSave(_fine);
-      await expectLater(
-        auth.verifyAndSave('ghp_revoked'),
-        throwsA(isA<AuthorizationRequired>()),
-      );
-      expect(await _tokens.read(), _fine);
-      await auth.verifyAndSave(_classic);
-      final reopened = GitHubTokenStore(const FlutterSecureStorage());
-      expect(await reopened.read(), _classic);
-      await reopened.clear();
-      expect(await _tokens.read(), isNull);
-      expect(await _storage.read(key: oldDeviceKey), 'old-device-value');
-    },
-  );
+    await auth.verifyAndSave(_fine);
+    await expectLater(
+      auth.verifyAndSave('ghp_revoked'),
+      throwsA(isA<AuthorizationRequired>()),
+    );
+    expect(await _tokens.read(), _fine);
+    await auth.verifyAndSave(_classic);
+    final reopened = GitHubTokenStore(const FlutterSecureStorage());
+    expect(await reopened.read(), _classic);
+    await reopened.clear();
+    expect(await _tokens.read(), isNull);
+    expect(await _storage.read(key: oldDeviceKey), 'old-device-value');
+  });
 
   testWidgets('the token dialog masks input and offers both creation links', (
     tester,
@@ -226,7 +221,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('请输入 GitHub Token。'), findsOneWidget);
 
-    for (final label in ['创建 Fine-grained Token（推荐）', '创建 Classic Token（备选）']) {
+    const creationLabels = [
+      '创建 Fine-grained Token（推荐）',
+      '创建 Classic Token（备选）',
+    ];
+    for (final label in creationLabels) {
+      expect(find.text(label), findsNothing);
+    }
+    final guide = find.text('Token 创建指南');
+    await tester.ensureVisible(guide);
+    await tester.tap(guide);
+    await tester.pumpAndSettle();
+    for (final label in creationLabels) {
       final link = find.widgetWithText(TextButton, label);
       await tester.ensureVisible(link);
       await tester.tap(link);
@@ -259,5 +265,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(cleared, isTrue);
     expect(find.text('尚未配置 GitHub Token。'), findsOneWidget);
+  });
+
+  testWidgets('the token dialog keeps its actions visible in a narrow window', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 420);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final verification = Completer<String>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.25)),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => GitHubTokenDialog(
+                hasSavedToken: true,
+                login: null,
+                onSave: (_) async => fail('No token was submitted'),
+                onRetry: () => verification.future,
+                onClear: () async => fail('No token was cleared'),
+              ),
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('已保存 · 待验证'), findsOneWidget);
+    final retry = find.text('重新验证');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    final save = find.widgetWithText(FilledButton, '验证并保存');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    verification.completeError(const FirmwareProblem('已有 Token 已失效'));
+    await tester.pumpAndSettle();
+    expect(find.text('已有 Token 已失效'), findsOneWidget);
+    final input = tester.widget<TextField>(find.byType(TextField));
+    expect(input.decoration?.errorText, isNull);
+
+    final guide = find.text('Token 创建指南');
+    await tester.ensureVisible(guide);
+    await tester.tap(guide);
+    await tester.pumpAndSettle();
+    final classic = find.text('创建 Classic Token（备选）');
+    expect(classic.hitTestable(), findsNothing);
+    final title = find.text('Token 管理');
+    final titlePosition = tester.getCenter(title);
+    final savePosition = tester.getCenter(save);
+    await tester.ensureVisible(classic);
+    await tester.pumpAndSettle();
+    expect(classic.hitTestable(), findsOneWidget);
+    expect(tester.getCenter(title), titlePosition);
+    expect(tester.getCenter(save), savePosition);
+    expect(save.hitTestable(), findsOneWidget);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 GitHub Token。').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
   });
 }

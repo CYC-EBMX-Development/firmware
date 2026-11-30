@@ -907,11 +907,13 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
   );
   static final _classicPage = Uri.https('github.com', '/settings/tokens/new');
   final _token = TextEditingController();
+  final _inputKey = GlobalKey();
   late bool _hasSavedToken = widget.hasSavedToken;
   late String? _login = widget.login;
   bool _busy = false;
-  String? _browserProblem;
+  Uri? _failedCreationPage;
   String? _inputProblem;
+  String? _statusProblem;
 
   @override
   void dispose() {
@@ -920,8 +922,10 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     if (_token.text.trim().isEmpty) {
       setState(() => _inputProblem = '请输入 GitHub Token。');
+      _revealInput();
       return;
     }
     await _run(() async {
@@ -930,23 +934,51 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
       _login = login;
       _hasSavedToken = true;
       _token.clear();
+    }, forInput: true);
+    if (mounted && _inputProblem != null) _revealInput();
+  }
+
+  void _revealInput() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_inputKey.currentContext case final fieldContext?) {
+        Scrollable.ensureVisible(fieldContext, alignment: 0.25);
+      }
     });
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _retry() => _run(() async {
+    final login = await widget.onRetry();
+    if (mounted) _login = login;
+  });
+
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool forInput = false,
+  }) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _inputProblem = null;
+      _statusProblem = null;
     });
+    String? problem;
     try {
       await action();
     } on FirmwareProblem catch (error) {
-      _inputProblem = error.message;
+      problem = error.message;
     } on PlatformException {
-      _inputProblem = '无法访问本机安全存储，请检查系统设置后重试。';
+      problem = '无法访问本机安全存储，请检查系统设置后重试。';
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (forInput) {
+            _inputProblem = problem;
+          } else {
+            _statusProblem = problem;
+          }
+        });
+      }
     }
   }
 
@@ -955,6 +987,7 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清除本机 Token？'),
+        scrollable: true,
         content: const Text('这不会撤销 GitHub Token，也不会删除未发布的固件改动。'),
         actions: [
           TextButton(
@@ -962,6 +995,10 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
             child: const Text('取消'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('确认清除'),
           ),
@@ -979,117 +1016,290 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
   }
 
   Future<void> _openBrowser(Uri page) async {
-    const problem = '无法打开浏览器，请复制链接手动访问。';
     try {
       final opened = await launchUrl(
         page,
         mode: LaunchMode.externalApplication,
       );
-      if (mounted) setState(() => _browserProblem = opened ? null : problem);
+      if (mounted) setState(() => _failedCreationPage = opened ? null : page);
     } on PlatformException {
-      if (mounted) setState(() => _browserProblem = problem);
+      if (mounted) setState(() => _failedCreationPage = page);
     }
   }
 
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_busy,
-    child: AlertDialog(
-      title: const Text('Token 管理'),
-      scrollable: true,
-      content: SizedBox(
-        width: 520,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _login != null
-                  ? '已授权：$_login'
-                  : _hasSavedToken
-                  ? '本机有已保存的 Token，尚未验证。'
-                  : '尚未配置 GitHub Token。',
+  Widget _authorizationStatus(ThemeData theme) {
+    final colors = theme.colorScheme;
+    final (label, detail, icon, fill, ink) = switch (_login) {
+      final login? => (
+        '已授权：$login',
+        '当前账号已通过 GitHub 验证。',
+        Icons.check_circle_outline,
+        colors.primaryContainer,
+        colors.onPrimaryContainer,
+      ),
+      null when _hasSavedToken => (
+        '已保存 · 待验证',
+        '重新验证已有 Token，或在下方填写新 Token。',
+        Icons.pending_outlined,
+        colors.tertiaryContainer,
+        colors.onTertiaryContainer,
+      ),
+      null => (
+        '尚未配置 GitHub Token。',
+        '验证并保存 Token 后即可开始管理固件。',
+        Icons.lock_outline,
+        colors.surfaceContainerHigh,
+        colors.onSurface,
+      ),
+    };
+    final actionStyle = TextButton.styleFrom(foregroundColor: ink);
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: fill,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: ListTile(
+              leading: Icon(icon, color: ink),
+              title: Text(label),
+              subtitle: Text(detail),
+              textColor: ink,
             ),
-            if (_hasSavedToken)
-              Wrap(
+          ),
+          if (_statusProblem case final problem?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(problem, style: TextStyle(color: colors.error)),
+              ),
+            ),
+          if (_hasSavedToken)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+              child: Wrap(
                 children: [
                   if (_login == null)
-                    TextButton(
-                      onPressed: _busy
-                          ? null
-                          : () => _run(() async {
-                              _login = await widget.onRetry();
-                            }),
-                      child: const Text('重新验证'),
+                    TextButton.icon(
+                      style: actionStyle,
+                      onPressed: _busy ? null : _retry,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('重新验证'),
                     ),
-                  TextButton(
+                  TextButton.icon(
+                    style: actionStyle,
                     onPressed: _busy ? null : _clear,
-                    child: const Text('清除本机 Token'),
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('清除本机 Token'),
                   ),
                 ],
               ),
-            if (_busy) const LinearProgressIndicator(),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _token,
-              autofocus: true,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              enabled: !_busy,
-              decoration: InputDecoration(
-                labelText: _hasSavedToken ? '新的 GitHub Token' : 'GitHub Token',
-                errorText: _inputProblem,
-                errorMaxLines: 5,
-              ),
-              onChanged: (_) {
-                if (_inputProblem != null) setState(() => _inputProblem = null);
-              },
-              onSubmitted: (_) => _submit(),
             ),
-            const SizedBox(height: 16),
-            const Text('1. 用对固件仓库有写权限的账号登录 GitHub，创建 Token 并设置有效期。'),
-            TextButton(
-              onPressed: () => _openBrowser(_fineGrainedPage),
-              child: const Text('创建 Fine-grained Token（推荐）'),
-            ),
-            SelectableText(_fineGrainedPage.toString()),
-            const Text(
-              'Resource owner 选 $repositoryOwner，Repository access 只选 $repositoryName，'
-              'Repository permissions 中将 Contents 设为 Read and write。若组织要求审批，请等管理员批准。',
-            ),
-            TextButton(
-              onPressed: () => _openBrowser(_classicPage),
-              child: const Text('创建 Classic Token（备选）'),
-            ),
-            SelectableText(_classicPage.toString()),
-            const Text(
-              '组织允许 Classic 时才使用。私有仓库选 repo，仅操作公开仓库可选 public_repo。'
-              'Classic 无法限定为单个仓库；若组织要求 SSO，请在 Token 列表点 Configure SSO 授权。',
-            ),
-            const SizedBox(height: 12),
-            const Text('2. 生成后立即复制，只粘贴到上方输入框。不要分享 Token 或提交到仓库。'),
-            const Text('验证通过后，Token 会保存到本机系统安全存储。'),
-            if (_browserProblem case final problem?)
-              Text(
-                problem,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-          ],
-        ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('关闭'),
+    );
+  }
+
+  Widget _creationOption(String label, Uri page, String instructions) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        TextButton.icon(
+          style: TextButton.styleFrom(
+            alignment: AlignmentDirectional.centerStart,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          ),
+          onPressed: () => _openBrowser(page),
+          icon: const Icon(Icons.open_in_new),
+          label: Text(label),
         ),
-        FilledButton(
-          onPressed: _busy ? null : _submit,
-          child: const Text('验证并保存'),
+        if (_failedCreationPage == page)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              '无法打开浏览器，请复制链接手动访问。',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+        SelectableText(
+          page.toString(),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        Text(instructions),
+      ],
+    );
+  }
+
+  Widget _creationGuide(ColorScheme colors) => Card.outlined(
+    margin: EdgeInsets.zero,
+    color: colors.surfaceContainerLowest,
+    clipBehavior: Clip.antiAlias,
+    child: ExpansionTile(
+      shape: const Border(),
+      collapsedShape: const Border(),
+      leading: const Icon(Icons.help_outline),
+      title: const Text('Token 创建指南'),
+      subtitle: const Text('Fine-grained（推荐）或 Classic'),
+      dense: true,
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      children: [
+        const Divider(),
+        const Text('使用有仓库写权限的 GitHub 账号创建 Token，并设置有效期。'),
+        const SizedBox(height: 8),
+        _creationOption(
+          '创建 Fine-grained Token（推荐）',
+          _fineGrainedPage,
+          'Resource owner 选 $repositoryOwner，Repository access 只选 $repositoryName，'
+              'Repository permissions 中将 Contents 设为 Read and write。若组织要求审批，请等管理员批准。',
+        ),
+        const Divider(height: 24),
+        _creationOption(
+          '创建 Classic Token（备选）',
+          _classicPage,
+          '组织允许 Classic 时才使用。私有仓库选 repo，仅操作公开仓库可选 public_repo。'
+              'Classic 无法限定为单个仓库；若组织要求 SSO，请在 Token 列表点 Configure SSO 授权。',
         ),
       ],
     ),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hintStyle = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    return PopScope(
+      canPop: !_busy,
+      child: AlertDialog(
+        constraints: const BoxConstraints(maxWidth: 560),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        backgroundColor: colors.surfaceContainerLow,
+        clipBehavior: Clip.antiAlias,
+        titlePadding: EdgeInsets.zero,
+        contentPadding: EdgeInsets.zero,
+        actionsPadding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+              child: Row(
+                spacing: 12,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.key, color: colors.onPrimaryContainer),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
+                      children: [
+                        Text('Token 管理', style: theme.textTheme.titleLarge),
+                        Text(
+                          '$repositoryOwner/$repositoryName',
+                          style: hintStyle,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 3,
+              child: _busy
+                  ? const LinearProgressIndicator(semanticsLabel: '正在处理 Token')
+                  : Divider(height: 3, color: colors.outlineVariant),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 560,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 16,
+                    children: [
+                      _authorizationStatus(theme),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 8,
+                        children: [
+                          TextField(
+                            key: _inputKey,
+                            controller: _token,
+                            autofocus: true,
+                            obscureText: true,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enabled: !_busy,
+                            decoration: InputDecoration(
+                              labelText: _hasSavedToken
+                                  ? '新的 GitHub Token'
+                                  : 'GitHub Token',
+                              border: const OutlineInputBorder(),
+                              prefixIcon: const Icon(Icons.password),
+                              errorText: _inputProblem,
+                              errorMaxLines: 5,
+                            ),
+                            onChanged: (_) {
+                              if (_inputProblem != null) {
+                                setState(() => _inputProblem = null);
+                              }
+                            },
+                            onSubmitted: (_) => _submit(),
+                          ),
+                          Text(
+                            '验证通过后存入本机系统安全存储。生成后请立即复制，只粘贴到上方输入框，不要分享或提交到仓库。',
+                            style: hintStyle,
+                          ),
+                        ],
+                      ),
+                      _creationGuide(colors),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(height: 1, color: colors.outlineVariant),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+          FilledButton.icon(
+            onPressed: _busy ? null : _submit,
+            icon: const Icon(Icons.check),
+            label: const Text('验证并保存'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _NewTargetDialog extends StatefulWidget {
