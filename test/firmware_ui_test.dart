@@ -2,9 +2,9 @@ import 'package:firmware_tool/desktop_ui.dart';
 import 'package:firmware_tool/firmware.dart';
 import 'package:firmware_tool/main.dart';
 import 'package:firmware_tool/workspace.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

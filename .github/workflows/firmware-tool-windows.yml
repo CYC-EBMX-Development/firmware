@@ -15,11 +15,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Install Flutter
+      - name: Install project Flutter
         shell: pwsh
         run: |
+          $version = (Get-Content .fvmrc -Raw | ConvertFrom-Json).flutter
           $flutter = Join-Path $env:RUNNER_TEMP flutter
-          git clone --depth 1 --branch 3.35.6 https://github.com/flutter/flutter.git $flutter
+          git clone --depth 1 --branch $version https://github.com/flutter/flutter.git $flutter
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content $env:GITHUB_PATH (Join-Path $flutter bin)
       - run: flutter pub get

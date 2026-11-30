@@ -36,31 +36,28 @@ Flutter 桌面应用，只支持 macOS 12+ 和 Windows。应用只管理 `CYC-EB
 
 ## 本地开发和打包
 
-使用 Flutter 3.35.6（Dart 3.9.2）或更新的兼容版本。macOS 需要 Xcode 和 CocoaPods；Windows 需要带有「使用 C++ 的桌面开发」工作负载的 Visual Studio。运行：
+先安装 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode 和 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。在项目根目录运行：
 
 ```shell
-flutter pub get
-flutter analyze
-flutter test
+fvm install
+fvm flutter doctor -v
+fvm flutter pub get
+fvm flutter analyze --no-pub
+fvm flutter test --no-pub
 ```
+
+VS Code 使用 FVM 为此项目创建的 SDK 链接。初次安装后，如果编辑器仍显示旧版 Flutter，重新加载 VS Code 窗口。
 
 在对应平台执行（构建时不需要 GitHub 凭据）：
 
 ```shell
-flutter build macos --release
-flutter build windows --release
+fvm flutter build macos --release
+fvm flutter build windows --release
 ```
 
-macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 `build/windows/x64/runner/Release/`（分发时保留整个目录）。如果 Flutter 3.35.6 在 Xcode 27 上因 `lipo` 的 `-verify_arch` 行为无法打通通用构建，可以在 Apple Silicon 上改为构建本机版本：
+macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 `build/windows/x64/runner/Release/`（分发时保留整个目录）。如果升级后因旧的构建缓存报错，先运行 `fvm flutter clean` 和 `fvm flutter pub get`，再重新构建。
 
-```shell
-flutter build macos --release --config-only
-xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner -configuration Release \
-  -derivedDataPath build/macos -destination 'platform=macOS,arch=arm64' \
-  ARCHS=arm64 ONLY_ACTIVE_ARCH=YES
-```
-
-Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支。Windows CI 检查分析、测试和构建。
+Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支。Windows CI 在 `windows-2022` 上读取同一份 `.fvmrc`，执行分析、测试和 Release 构建。
 
 ## 同步或发布失败
 

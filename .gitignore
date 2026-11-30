@@ -3,6 +3,7 @@ code/.runtime/
 code/server/fwserver
 
 # Flutter/Dart
+.fvm/
 .dart_tool/
 .flutter-plugins-dependencies
 .packages

@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'package:firmware_tool/firmware.dart';
 import 'package:firmware_tool/github.dart';
 import 'package:firmware_tool/main.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _fine = 'github_pat_fixture';
 const _classic = 'ghp_fixture';

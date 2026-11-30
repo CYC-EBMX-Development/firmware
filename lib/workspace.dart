@@ -733,7 +733,7 @@ class FirmwareWorkspace {
         throw const FirmwareProblem('待发布的文件与清单校验不一致，已停止提交。');
       }
       final tree = await _text(['write-tree'], index: index);
-      return _text(
+      return await _text(
         [
           'commit-tree',
           tree,
