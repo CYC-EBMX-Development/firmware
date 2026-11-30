@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -24,6 +23,7 @@ const checksumPath = 'cyc/firmware.md5';
 const maxBinaryBytes = 100 * 1024 * 1024;
 
 String firmwareChecksum(List<int> bytes) => md5.convert(bytes).toString();
+String pendingBinaryId(List<int> bytes) => sha256.convert(bytes).toString();
 
 bool validVersion(String version) {
   if (!RegExp(r'^20[0-9]{6}$').hasMatch(version)) return false;
@@ -70,71 +70,64 @@ class FirmwareEntry {
   String get filename => data['url'] as String;
 }
 
-class ReleaseDraft {
-  const ReleaseDraft({
-    required this.kind,
-    required this.target,
-    required this.filename,
-    required this.binary,
-    required this.version,
-    required this.baseRevision,
-    this.pendingCommit,
-  });
+typedef FirmwareChange = ({
+  EditKind kind,
+  EntryKey target,
+  String? filename,
+  String? binaryId,
+  String version,
+  String baseRevision,
+  String? pendingCommit,
+});
 
-  factory ReleaseDraft.fromJson(Object? value) {
-    if (value case {
-      'kind': final String kind,
-      'device': final String device,
-      'variant': final String variant,
-      'filename': final String filename,
-      'binary': final String binary,
-      'version': final String version,
-      'baseRevision': final String baseRevision,
-      'pendingCommit': final String? pendingCommit,
-    }) {
-      return ReleaseDraft(
+extension FirmwareChangeRecord on FirmwareChange {
+  static FirmwareChange fromJson(Object? value) {
+    if (value
+        case {
+          'kind': final String kind,
+          'device': final String device,
+          'variant': final String variant,
+          'filename': final String? filename,
+          'binaryId': final String? binaryId,
+          'version': final String version,
+          'baseRevision': final String baseRevision,
+          'pendingCommit': final String? pendingCommit,
+        }
+        when (filename == null && binaryId == null && kind == 'update') ||
+            (filename != null &&
+                binaryId != null &&
+                RegExp(r'^[0-9a-f]{64}$').hasMatch(binaryId))) {
+      return (
         kind: EditKind.values.byName(kind),
         target: (device: device, variant: variant),
         filename: filename,
-        binary: base64Decode(binary),
+        binaryId: binaryId,
         version: version,
         baseRevision: baseRevision,
         pendingCommit: pendingCommit,
       );
     }
-    throw const FormatException('Invalid release draft');
+    throw const FormatException('Invalid firmware change');
   }
-
-  final EditKind kind;
-  final EntryKey target;
-  final String filename;
-  final Uint8List binary;
-  final String version;
-  final String baseRevision;
-  final String? pendingCommit;
 
   Map<String, Object?> toJson() => {
     'kind': kind.name,
     'device': target.device,
     'variant': target.variant,
     'filename': filename,
-    'binary': base64Encode(binary),
+    'binaryId': binaryId,
     'version': version,
     'baseRevision': baseRevision,
     'pendingCommit': pendingCommit,
   };
 
-  ReleaseDraft revise({
-    String? version,
-    String? baseRevision,
-    String? commit,
-  }) => ReleaseDraft(
+  FirmwareChange revise({String? version, String? commit}) => (
     kind: kind,
     target: target,
     filename: filename,
-    binary: binary,
+    binaryId: binaryId,
     version: version ?? this.version,
-    baseRevision: baseRevision ?? this.baseRevision,
+    baseRevision: baseRevision,
     pendingCommit: commit,
   );
 }
@@ -174,19 +167,17 @@ class FirmwareManifest {
 
   FirmwareEntry? entry(EntryKey key) => devices[key.device]?[key.variant];
 
-  ReleasePreview prepare({
+  ({FirmwareEntry? previous, bool rollback}) validateChange({
     required FirmwareBranch branch,
-    required String revision,
-    required ReleaseDraft draft,
-    required bool includeBinary,
+    required FirmwareChange change,
   }) {
-    final target = draft.target;
+    final target = change.target;
     if (target.device.trim().isEmpty || target.variant.trim().isEmpty) {
       throw const FirmwareProblem('设备名和变体名不能为空。');
     }
     final previous = entry(target);
     final deviceExists = devices.containsKey(target.device);
-    final validTarget = switch (draft.kind) {
+    final validTarget = switch (change.kind) {
       EditKind.update => previous != null,
       EditKind.addVariant => deviceExists && previous == null,
       EditKind.addDevice => !deviceExists,
@@ -194,16 +185,39 @@ class FirmwareManifest {
     if (!validTarget) {
       throw const FirmwareProblem('设备或变体不存在，或已被其他人新增。请重新选择目标。');
     }
-    if (!validVersion(draft.version)) {
+    if (!validVersion(change.version)) {
       throw const FirmwareProblem('请选择有效的版本日期（YYYYMMDD）。');
     }
+    if (change.filename == null && change.version == previous?.version) {
+      throw const FirmwareProblem('版本日期没有变化，无需上传。');
+    }
     final rollback =
-        previous != null && draft.version.compareTo(previous.version) <= 0;
+        previous != null && change.version.compareTo(previous.version) <= 0;
     if (rollback && branch == FirmwareBranch.main) {
       throw FirmwareProblem('main 的版本日期必须晚于 ${previous.version}。');
     }
-    validateBinaryName(draft.filename);
-    if (draft.binary.isEmpty || draft.binary.length > maxBinaryBytes) {
+    return (previous: previous, rollback: rollback);
+  }
+
+  ReleasePreview prepare({
+    required FirmwareBranch branch,
+    required String revision,
+    required FirmwareChange change,
+    required List<int>? binary,
+    required bool includeBinary,
+  }) {
+    final (previous: previous, rollback: rollback) = validateChange(
+      branch: branch,
+      change: change,
+    );
+    if (binary == null
+        ? change.filename != null || previous == null
+        : change.filename == null) {
+      throw const FirmwareProblem('待发布的固件文件缺失或与记录不一致。');
+    }
+    final filename = change.filename ?? previous!.filename;
+    validateBinaryName(filename);
+    if (binary != null && (binary.isEmpty || binary.length > maxBinaryBytes)) {
       throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
     }
 
@@ -214,25 +228,28 @@ class FirmwareManifest {
             variant.key: variant.value.data,
         },
     };
-    final binaryChecksum = firmwareChecksum(draft.binary);
+    final binaryChecksum = binary == null
+        ? previous!.data['md5'] as String
+        : firmwareChecksum(binary);
     final next = {
       ...?previous?.data,
-      'latest': draft.version,
-      'url': draft.filename,
-      'md5': binaryChecksum,
-    }..remove('updateInfoFile');
-    (document[target.device] ??= {})[target.variant] = next;
+      'latest': change.version,
+      if (binary != null) ...{'url': filename, 'md5': binaryChecksum},
+    };
+    if (binary != null) next.remove('updateInfoFile');
+    (document[change.target.device] ??= {})[change.target.variant] = next;
     final contents = const JsonEncoder.withIndent('  ').convert(document);
     final manifest = utf8.encode(_newline ? '$contents\n' : contents);
     return ReleasePreview(
       branch: branch,
       revision: revision,
-      draft: draft,
+      change: change,
+      filename: filename,
       previous: previous,
       rollback: rollback,
       binaryChecksum: binaryChecksum,
       files: {
-        if (includeBinary) 'cyc/${draft.filename}': draft.binary,
+        if (binary != null && includeBinary) 'cyc/$filename': binary,
         manifestPath: manifest,
         checksumPath: ascii.encode(firmwareChecksum(manifest)),
       },
@@ -244,7 +261,8 @@ class ReleasePreview {
   const ReleasePreview({
     required this.branch,
     required this.revision,
-    required this.draft,
+    required this.change,
+    required this.filename,
     required this.previous,
     required this.rollback,
     required this.binaryChecksum,
@@ -253,13 +271,14 @@ class ReleasePreview {
 
   final FirmwareBranch branch;
   final String revision;
-  final ReleaseDraft draft;
+  final FirmwareChange change;
+  final String filename;
   final FirmwareEntry? previous;
   final bool rollback;
   final String binaryChecksum;
   final Map<String, List<int>> files;
 
   String get suggestedMessage =>
-      'chore(firmware): 更新 ${draft.target.device} / '
-      '${draft.target.variant} 固件至 ${draft.version}';
+      'chore(firmware): 更新 ${change.target.device} / ${change.target.variant} '
+      '${change.binaryId == null ? '版本日期为' : '固件至'} ${change.version}';
 }

@@ -25,6 +25,9 @@ void main() {
   late Directory remote;
   late Directory writer;
   late Directory app;
+  const normal = (device: 'Controller', variant: 'Normal');
+  const pro = (device: 'Controller', variant: 'Pro');
+  final sample = Uint8List.fromList([13, 10, 255, 0, 64]);
 
   FirmwareWorkspace workspace(FirmwareBranch branch) =>
       FirmwareWorkspace(app, branch, remote: remote.path);
@@ -53,6 +56,11 @@ void main() {
             'md5': firmwareChecksum([1, 2, 3]),
             'updateInfoFile': 'old.json',
           },
+          'Pro': {
+            'latest': '20261101',
+            'url': 'sample.bin',
+            'md5': firmwareChecksum([1, 2, 3]),
+          },
         },
       }),
     );
@@ -69,17 +77,30 @@ void main() {
 
   tearDown(() async => temp.delete(recursive: true));
 
-  ReleaseDraft draft(
+  Future<WorkspaceSnapshot> saveFirmware(
+    FirmwareWorkspace workspace,
     WorkspaceSnapshot snapshot, {
     String filename = 'sample-261127.bin',
     String version = '20261127',
-  }) => ReleaseDraft(
+  }) => workspace.saveFirmware(
     kind: EditKind.update,
-    target: (device: 'Controller', variant: 'Normal'),
+    target: normal,
     filename: filename,
-    binary: Uint8List.fromList([13, 10, 255, 0, 64]),
+    binary: sample,
     version: version,
     baseRevision: snapshot.revision,
+    expected: snapshot.changes[normal],
+  );
+
+  Future<WorkspaceSnapshot> saveDate(
+    FirmwareWorkspace workspace,
+    WorkspaceSnapshot snapshot,
+    EntryKey target,
+  ) => workspace.saveDate(
+    target: target,
+    version: '20261125',
+    baseRevision: snapshot.revision,
+    expected: snapshot.changes[target],
   );
 
   Future<String> advanceTest() async {
@@ -99,8 +120,8 @@ void main() {
       expect((await test.sync()).revision, upstream);
       final main = workspace(FirmwareBranch.main);
       expect((await main.sync()).revision, initial.revision);
-      await main.saveDraft(draft(initial));
-      final preview = await main.preview();
+      final staged = await saveFirmware(main, initial);
+      final preview = await main.preview(staged.changes[normal]!);
       await expectLater(
         main.publish(
           preview,
@@ -116,7 +137,7 @@ void main() {
         productionConfirmed: true,
         rollbackConfirmed: false,
       );
-      expect(published.draft, isNull);
+      expect(published.changes, isEmpty);
       expect(await remoteGit(['rev-parse', 'main']), published.revision);
       expect(await remoteGit(['rev-parse', 'test']), upstream);
       expect(
@@ -159,8 +180,9 @@ void main() {
     () async {
       final test = workspace(FirmwareBranch.test);
       final initial = await test.sync();
-      await test.saveDraft(draft(initial));
-      final stale = await test.preview();
+      final staged = await saveFirmware(test, initial);
+      final unrelated = (await saveDate(test, staged, pro)).changes[pro]!;
+      final stale = await test.preview(staged.changes[normal]!);
       await advanceTest();
       await expectLater(
         test.publish(
@@ -171,8 +193,11 @@ void main() {
         ),
         throwsA(isA<ReviewRequired>()),
       );
-      expect((await test.cached())?.draft?.filename, 'sample-261127.bin');
-      final fresh = await test.preview();
+      expect(
+        (await test.cached())?.changes[normal]?.filename,
+        'sample-261127.bin',
+      );
+      final fresh = await test.preview(stale.change);
       await remoteGit(['config', 'receive.maxInputSize', '1']);
       await expectLater(
         test.publish(
@@ -186,12 +211,21 @@ void main() {
       final reopened = workspace(FirmwareBranch.test);
       final pending = await reopened.sync();
       expect(pending.status, WorkspaceStatus.pendingPush);
-      expect(pending.draft?.pendingCommit, pending.revision);
+      expect(pending.pendingPush?.pendingCommit, pending.revision);
+      expect(pending.manifest.entry(normal)?.filename, 'sample.bin');
+      expect(pending.changes[pro], unrelated);
+      await expectLater(
+        reopened.preview(unrelated),
+        throwsA(isA<FirmwareProblem>()),
+      );
       await remoteGit(['config', '--unset', 'receive.maxInputSize']);
-      final pushed = await reopened.retryPush(productionConfirmed: false);
+      final pushed = await reopened.retryPush(
+        pending.pendingPush!,
+        productionConfirmed: false,
+      );
       expect(pushed.revision, pending.revision);
       expect(await remoteGit(['rev-parse', 'test']), pending.revision);
-      expect(pushed.draft, isNull);
+      expect(pushed.changes, {pro: unrelated});
     },
   );
 
@@ -200,10 +234,18 @@ void main() {
     () async {
       final test = workspace(FirmwareBranch.test);
       final initial = await test.sync();
-      await test.saveDraft(draft(initial, filename: 'sample.bin'));
-      await expectLater(test.preview(), throwsA(isA<FirmwareProblem>()));
-      await test.saveDraft(draft(initial, version: '20261101'));
-      final preview = await test.preview();
+      final conflict = await saveFirmware(
+        test,
+        initial,
+        filename: 'sample.bin',
+      );
+      await expectLater(
+        test.preview(conflict.changes[normal]!),
+        throwsA(isA<FirmwareProblem>()),
+      );
+      final staged = await saveFirmware(test, conflict, version: '20261101');
+      final unrelated = (await saveDate(test, staged, pro)).changes[pro]!;
+      final preview = await test.preview(staged.changes[normal]!);
       expect(preview.rollback, isTrue);
       await expectLater(
         test.publish(
@@ -227,16 +269,18 @@ void main() {
       final oldCommit = (await test.sync()).revision;
       await remoteGit(['config', '--unset', 'receive.maxInputSize']);
       final upstream = await advanceTest();
-      expect((await test.sync()).status, WorkspaceStatus.diverged);
+      final diverged = await test.sync();
+      expect(diverged.status, WorkspaceStatus.diverged);
       await expectLater(
-        test.retryPush(productionConfirmed: false),
+        test.retryPush(diverged.pendingPush!, productionConfirmed: false),
         throwsA(isA<FirmwareProblem>()),
       );
-      final restored = await test.recoverDraft();
+      final restored = await test.recoverChange(diverged.pendingPush!);
       expect(restored.revision, upstream);
       expect(restored.status, WorkspaceStatus.current);
-      expect(restored.draft?.filename, preview.draft.filename);
-      expect(restored.draft?.pendingCommit, isNull);
+      expect(restored.changes[normal], preview.change);
+      expect(restored.pendingPush, isNull);
+      expect(restored.changes[pro], unrelated);
       expect(
         await git(Directory(p.join(app.path, 'test')), [
           'rev-parse',
@@ -244,6 +288,103 @@ void main() {
         ]),
         oldCommit,
       );
+    },
+  );
+
+  test(
+    'persists multiple rows and publishes only the selected date change',
+    () async {
+      final test = workspace(FirmwareBranch.test);
+      final initial = await test.sync();
+      final staged = await saveFirmware(test, initial);
+      final withDate = await saveDate(test, staged, pro);
+      final reopened = workspace(FirmwareBranch.test);
+      expect((await reopened.sync()).changes, withDate.changes);
+      expect((await workspace(FirmwareBranch.main).sync()).changes, isEmpty);
+      final stale = await reopened.preview(withDate.changes[pro]!);
+      final revised = await reopened.saveDate(
+        target: pro,
+        version: '20261126',
+        baseRevision: initial.revision,
+        expected: stale.change,
+      );
+      await expectLater(
+        reopened.publish(
+          stale,
+          'Stale date',
+          productionConfirmed: false,
+          rollbackConfirmed: false,
+        ),
+        throwsA(isA<ReviewRequired>()),
+      );
+      final preview = await reopened.preview(revised.changes[pro]!);
+      expect(preview.files.keys.toSet(), {manifestPath, checksumPath});
+      final published = await reopened.publish(
+        preview,
+        'Change date',
+        productionConfirmed: false,
+        rollbackConfirmed: false,
+      );
+      expect(published.manifest.entry(pro)?.version, '20261126');
+      expect(
+        published.manifest.entry(normal)?.data,
+        initial.manifest.entry(normal)?.data,
+      );
+      expect(published.changes, staged.changes);
+      expect(
+        (await reopened.discardChange(staged.changes[normal]!)).changes,
+        isEmpty,
+      );
+      expect((await reopened.sync()).changes, isEmpty);
+      expect(
+        (await remoteGit([
+          'diff-tree',
+          '--no-commit-id',
+          '--name-only',
+          '-r',
+          'test',
+        ])).split('\n').toSet(),
+        {manifestPath, checksumPath},
+      );
+    },
+  );
+
+  test(
+    'migrates a legacy draft with a pending commit and does not recreate it',
+    () async {
+      final test = workspace(FirmwareBranch.test);
+      final initial = await test.sync();
+      final staged = await saveFirmware(test, initial);
+      final preview = await test.preview(staged.changes[normal]!);
+      await remoteGit(['config', 'receive.maxInputSize', '1']);
+      await expectLater(
+        test.publish(
+          preview,
+          'Queued',
+          productionConfirmed: false,
+          rollbackConfirmed: false,
+        ),
+        throwsA(isA<FirmwareProblem>()),
+      );
+      final pending = await test.sync();
+      final metadata = File(p.join(app.path, 'test-changes.json'));
+      final legacy = File(p.join(app.path, 'test-draft.json'));
+      await legacy.writeAsString(
+        jsonEncode(
+          {...pending.pendingPush!.toJson(), 'binary': base64Encode(sample)}
+            ..remove('binaryId'),
+        ),
+      );
+      await metadata.delete();
+      await File(
+        p.join(app.path, 'test-binaries', pendingBinaryId(sample)),
+      ).delete();
+      final migrated = await test.sync();
+      expect(migrated.pendingPush, pending.pendingPush);
+      expect(await legacy.exists(), isFalse);
+      await remoteGit(['config', '--unset', 'receive.maxInputSize']);
+      await test.retryPush(migrated.pendingPush!, productionConfirmed: false);
+      expect((await test.sync()).changes, isEmpty);
     },
   );
 }

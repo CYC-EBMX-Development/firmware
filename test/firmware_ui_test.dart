@@ -1,0 +1,324 @@
+import 'package:firmware_tool/desktop_ui.dart';
+import 'package:firmware_tool/firmware.dart';
+import 'package:firmware_tool/main.dart';
+import 'package:firmware_tool/workspace.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'appearance follows the system by default and restores explicit choices',
+    (tester) async {
+      final dispatcher = tester.binding.platformDispatcher;
+      dispatcher.platformBrightnessTestValue = Brightness.dark;
+      addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+      const channel = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        throw PlatformException(code: 'fixture-storage-error');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      Brightness brightness() => Theme.of(
+        tester.element(find.byType(FirmwareDesktopScaffold)),
+      ).brightness;
+      Future<void> select(String label) async {
+        await tester.tap(find.byType(DropdownButton<ThemeMode>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(const FirmwareTool());
+      await tester.pumpAndSettle();
+      expect(find.text('跟随系统'), findsOneWidget);
+      expect(brightness(), Brightness.dark);
+      await select('浅色');
+      expect(brightness(), Brightness.light);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      SharedPreferences.resetStatic();
+      await tester.pumpWidget(const FirmwareTool());
+      await tester.pumpAndSettle();
+      expect(find.text('浅色'), findsOneWidget);
+      expect(brightness(), Brightness.light);
+
+      dispatcher.platformBrightnessTestValue = Brightness.light;
+      await tester.pumpAndSettle();
+      await select('深色');
+      expect(brightness(), Brightness.dark);
+      await select('跟随系统');
+      expect(brightness(), Brightness.light);
+      dispatcher.platformBrightnessTestValue = Brightness.dark;
+      await tester.pumpAndSettle();
+      expect(brightness(), Brightness.dark);
+    },
+  );
+
+  testWidgets(
+    'a global notice persists, closes, and reappears when the error recurs',
+    (tester) async {
+      const channel = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        throw PlatformException(code: 'fixture-storage-error');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(const FirmwareTool());
+      await tester.pumpAndSettle();
+
+      final close = find.byTooltip('关闭通知：操作失败');
+      expect(close, findsOneWidget);
+      await tester.pump(const Duration(minutes: 1));
+      expect(close, findsOneWidget);
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(close, findsNothing);
+      await tester.tap(find.text('重新检查 Git 和本地授权'));
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'wide sidebar and narrow drawer show the package version without moving branch controls',
+    (tester) async {
+      PackageInfo.setMockInitialValues(
+        appName: 'CYC 固件管理',
+        packageName: 'firmware_tool',
+        version: '2.7.4',
+        buildNumber: '12',
+        buildSignature: '',
+      );
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1024, 600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      var tokenOpens = 0;
+      var branch = FirmwareBranch.test;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) => FirmwareDesktopScaffold(
+              onManageToken: () => tokenOpens++,
+              body: Center(
+                child: FirmwareBranchSelector(
+                  branch: branch,
+                  onChanged: (value) => setState(() => branch = value),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2.7.4'), findsOneWidget);
+      expect(find.text('版本升级'), findsNothing);
+      final token = find.widgetWithText(ListTile, 'Token 管理');
+      final main = find.text('main · 生产');
+      expect(tester.getCenter(token).dx, lessThan(tester.getCenter(main).dx));
+      await tester.tap(token);
+      await tester.tap(main);
+      await tester.pumpAndSettle();
+      expect(branch, FirmwareBranch.main);
+      expect(tokenOpens, 1);
+
+      tester.view.physicalSize = const Size(340, 500);
+      await tester.pumpAndSettle();
+      expect(main, findsOneWidget);
+      expect(token, findsNothing);
+      await tester.tap(find.byType(DrawerButton));
+      await tester.pumpAndSettle();
+      expect(find.text('2.7.4'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(Drawer), matching: main),
+        findsNothing,
+      );
+      await tester.tap(token);
+      await tester.pumpAndSettle();
+      expect(tokenOpens, 2);
+      expect(token, findsNothing);
+      expect(find.byType(FirmwareBranchSelector), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a changed row shows the pending values and acts on that row at narrow widths',
+    (tester) async {
+      const change = (
+        kind: EditKind.update,
+        target: (device: 'Controller', variant: 'Normal'),
+        filename: 'new.bin',
+        binaryId: 'binary',
+        version: '20261126',
+        baseRevision: 'old',
+        pendingCommit: null,
+      );
+      const entry = FirmwareEntry({
+        'url': 'previous-firmware-filename-that-wraps-in-a-narrow-window.bin',
+        'latest': '20261125',
+      });
+      final actions = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 250,
+              child: ListView(
+                children: [
+                  for (final (variant, pending) in [
+                    ('Normal', change),
+                    ('Pro', null),
+                  ])
+                    FirmwareEntryRow(
+                      variant: variant,
+                      current: entry,
+                      change: pending,
+                      status: WorkspaceStatus.current,
+                      outOfDate: false,
+                      notice: null,
+                      onCloseNotice: () {},
+                      onFirmware: () => actions.add('firmware $variant'),
+                      onDate: () => actions.add('date $variant'),
+                      onPublish: () => actions.add('publish $variant'),
+                      onDiscard: () => actions.add('discard $variant'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('未发布'), findsOneWidget);
+      expect(find.text('待发布：20261126 · new.bin'), findsOneWidget);
+      expect(find.text('修改固件'), findsNWidgets(2));
+      expect(find.text('修改日期'), findsNWidgets(2));
+      for (final (label, last) in [
+        ('修改固件', false),
+        ('修改日期', true),
+        ('上传', false),
+        ('撤销更改', false),
+      ]) {
+        final button = last ? find.text(label).last : find.text(label).first;
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        await tester.tap(button);
+      }
+      expect(actions, [
+        'firmware Normal',
+        'date Pro',
+        'publish Normal',
+        'discard Normal',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'closing a row notice does not dismiss another row or enable upload',
+    (tester) async {
+      const FirmwareChange change = (
+        kind: EditKind.update,
+        target: (device: 'Controller', variant: 'Normal'),
+        filename: 'new.bin',
+        binaryId: 'binary',
+        version: '20261126',
+        baseRevision: 'old',
+        pendingCommit: null,
+      );
+      final failedRows = {'Normal', 'Pro'};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => ListView(
+                children: [
+                  for (final variant in ['Normal', 'Pro'])
+                    FirmwareEntryRow(
+                      key: ValueKey(variant),
+                      variant: variant,
+                      current: null,
+                      change: change,
+                      status: WorkspaceStatus.current,
+                      outOfDate: false,
+                      notice: failedRows.contains(variant)
+                          ? (kind: NoticeKind.error, text: '$variant 同步失败')
+                          : null,
+                      onCloseNotice: () =>
+                          setState(() => failedRows.remove(variant)),
+                      onFirmware: null,
+                      onDate: null,
+                      onPublish: null,
+                      onDiscard: null,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      Finder inNormal(Finder finder) => find.descendant(
+        of: find.byKey(const ValueKey('Normal')),
+        matching: finder,
+      );
+      final upload = inNormal(find.widgetWithText(FilledButton, '上传'));
+      expect(tester.widget<FilledButton>(upload).onPressed, isNull);
+      await tester.tap(inNormal(find.byTooltip('关闭通知：操作失败')));
+      await tester.pumpAndSettle();
+      expect(find.text('Normal 同步失败'), findsNothing);
+      expect(find.text('Pro 同步失败'), findsOneWidget);
+      expect(tester.widget<FilledButton>(upload).onPressed, isNull);
+    },
+  );
+
+  testWidgets(
+    'firmware dates are prefilled but can be overridden; Escape cancels',
+    (tester) async {
+      String? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                selected = await showDialog<String>(
+                  context: context,
+                  builder: (_) => const FirmwareVersionDialog(
+                    filename: 'sample-261127.bin',
+                    version: '',
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      final input = find.byType(TextFormField);
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('20261127'), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus?.hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(input, findsNothing);
+      expect(selected, isNull);
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(input, '20261129');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(selected, '20261129');
+    },
+  );
+}

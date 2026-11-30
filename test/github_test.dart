@@ -188,14 +188,26 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     String? submitted;
+    var cleared = false;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
-            onPressed: () async {
-              submitted = await showDialog<String>(
+            onPressed: () {
+              showDialog<void>(
                 context: context,
-                builder: (_) => const GitHubTokenDialog(replacing: true),
+                builder: (_) => GitHubTokenDialog(
+                  hasSavedToken: true,
+                  login: 'test-user',
+                  onSave: (token) async {
+                    if (token == _classic) throw const FirmwareProblem('替换失败');
+                    submitted = token;
+                    return 'new-user';
+                  },
+                  onRetry: () async =>
+                      fail('Verified token does not need retry'),
+                  onClear: () async => cleared = true,
+                ),
               );
             },
             child: const Text('Open'),
@@ -226,9 +238,26 @@ void main() {
     ]);
     expect(find.text('无法打开浏览器，请复制链接手动访问。'), findsOneWidget);
     await tester.ensureVisible(input);
+    await tester.enterText(input, _classic);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('替换失败'), findsOneWidget);
+    expect(find.text('已授权：test-user'), findsOneWidget);
     await tester.enterText(input, _fine);
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(submitted, _fine);
+    expect(find.text('已授权：new-user'), findsOneWidget);
+    expect(tester.widget<TextField>(input).controller?.text, isEmpty);
+
+    final clear = find.text('清除本机 Token');
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(cleared, isFalse);
+    await tester.tap(find.text('确认清除'));
+    await tester.pumpAndSettle();
+    expect(cleared, isTrue);
+    expect(find.text('尚未配置 GitHub Token。'), findsOneWidget);
   });
 }

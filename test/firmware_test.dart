@@ -31,28 +31,30 @@ void main() {
     expect(versionFromFilename('M3-126071401.bin'), isNull);
   });
 
-  ReleaseDraft draft(EditKind kind, EntryKey target, String version) =>
-      ReleaseDraft(
-        kind: kind,
-        target: target,
-        filename: 'new.bin',
-        binary: Uint8List.fromList([0, 1, 2, 255]),
-        version: version,
-        baseRevision: 'base',
-      );
+  final binary = Uint8List.fromList([0, 1, 2, 255]);
+  FirmwareChange change(EditKind kind, EntryKey target, String version) => (
+    kind: kind,
+    target: target,
+    filename: 'new.bin',
+    binaryId: pendingBinaryId(binary),
+    version: version,
+    baseRevision: 'base',
+    pendingCommit: null,
+  );
 
   test('updates only the selected entry and computes both checksums', () {
     final preview = manifest.prepare(
       branch: FirmwareBranch.test,
       revision: 'base',
-      draft: draft(EditKind.update, (
+      change: change(EditKind.update, (
         device: 'Controller',
         variant: 'Normal',
       ), '20260618'),
+      binary: binary,
       includeBinary: true,
     );
     expect(preview.rollback, isTrue);
-    final binary = preview.files['cyc/new.bin']!;
+    final releasedBinary = preview.files['cyc/new.bin']!;
     final data = preview.files[manifestPath]!;
     final checksum = preview.files[checksumPath]!;
     expect(ascii.decode(checksum), firmwareChecksum(data));
@@ -61,7 +63,7 @@ void main() {
     expect(target.data, {
       'latest': '20260618',
       'url': 'new.bin',
-      'md5': firmwareChecksum(binary),
+      'md5': firmwareChecksum(releasedBinary),
       'other': 42,
     });
     expect(
@@ -71,15 +73,16 @@ void main() {
   });
 
   test('main rejects rollback but can add a device or variant', () {
-    ReleasePreview prepare(ReleaseDraft draft) => manifest.prepare(
+    ReleasePreview prepare(FirmwareChange change) => manifest.prepare(
       branch: FirmwareBranch.main,
       revision: 'base',
-      draft: draft,
+      change: change,
+      binary: binary,
       includeBinary: true,
     );
     expect(
       () => prepare(
-        draft(EditKind.update, (
+        change(EditKind.update, (
           device: 'Controller',
           variant: 'Normal',
         ), '20260618'),
@@ -87,7 +90,7 @@ void main() {
       throwsA(isA<FirmwareProblem>()),
     );
     final preview = prepare(
-      draft(EditKind.addVariant, (
+      change(EditKind.addVariant, (
         device: 'Controller',
         variant: 'Plus',
       ), '20260101'),
@@ -96,7 +99,7 @@ void main() {
     expect(preview.rollback, isFalse);
     expect(
       prepare(
-        draft(EditKind.addDevice, (
+        change(EditKind.addDevice, (
           device: 'New',
           variant: 'Normal',
         ), '20260101'),
@@ -105,11 +108,45 @@ void main() {
     );
     expect(
       () => prepare(
-        draft(EditKind.addDevice, (
+        change(EditKind.addDevice, (
           device: 'Controller',
           variant: 'Plus',
         ), '20260101'),
       ),
+      throwsA(isA<FirmwareProblem>()),
+    );
+  });
+
+  test('date-only edits keep the original entry fields and reject a no-op', () {
+    const target = (device: 'Controller', variant: 'Normal');
+    const FirmwareChange edit = (
+      kind: EditKind.update,
+      target: target,
+      filename: null,
+      binaryId: null,
+      version: '20260620',
+      baseRevision: 'base',
+      pendingCommit: null,
+    );
+    ReleasePreview prepare(FirmwareChange change) => manifest.prepare(
+      branch: FirmwareBranch.test,
+      revision: 'base',
+      change: change,
+      binary: null,
+      includeBinary: false,
+    );
+    final preview = prepare(edit);
+    expect(preview.files.keys.toSet(), {manifestPath, checksumPath});
+    final released = FirmwareManifest.read(
+      preview.files[manifestPath]!,
+      preview.files[checksumPath]!,
+    );
+    expect(released.entry(target)?.data, {
+      ...manifest.entry(target)!.data,
+      'latest': '20260620',
+    });
+    expect(
+      () => prepare(edit.revise(version: '20260618')),
       throwsA(isA<FirmwareProblem>()),
     );
   });
