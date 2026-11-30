@@ -12,6 +12,43 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
+    'a production date that is too early stays in the form for correction',
+    (tester) async {
+      String? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                saved = await showDialog<String>(
+                  context: context,
+                  builder: (_) => const FirmwareVersionDialog(
+                    version: '20261126',
+                    productionVersion: '20261125',
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextFormField);
+      await tester.enterText(field, '20261124');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('main 的版本日期必须晚于 20261125。'), findsOneWidget);
+      expect(saved, isNull);
+      await tester.enterText(field, '20261127');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(saved, '20261127');
+    },
+  );
+
+  testWidgets(
     'appearance follows the system by default and restores explicit choices',
     (tester) async {
       final dispatcher = tester.binding.platformDispatcher;
@@ -242,7 +279,7 @@ void main() {
   );
 
   testWidgets(
-    'a replacement notice gets three full seconds in the same position',
+    'floating notices do not shift content and replacements get three full seconds',
     (tester) async {
       const FirmwareChange change = (
         kind: EditKind.update,
@@ -257,33 +294,41 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: Column(
-              children: [
-                FirmwareNoticeArea(notices: notices),
-                const Text('本地快照'),
-                const FirmwareEntryRow(
-                  variant: 'Normal',
-                  current: null,
-                  change: change,
-                  status: WorkspaceStatus.current,
-                  outOfDate: false,
-                  onFirmware: null,
-                  onDate: null,
-                  onPublish: null,
-                  onDiscard: null,
-                ),
-              ],
+            body: FirmwareNoticeArea(
+              notices: notices,
+              body: const Column(
+                children: [
+                  Text('本地快照'),
+                  FirmwareEntryRow(
+                    variant: 'Normal',
+                    current: null,
+                    change: change,
+                    status: WorkspaceStatus.current,
+                    outOfDate: false,
+                    onFirmware: null,
+                    onDate: null,
+                    onPublish: null,
+                    onDiscard: null,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       );
       final banner = find.byType(NoticeBanner);
+      final status = find.text('本地快照');
+      final row = find.byType(FirmwareEntryRow);
+      final statusBounds = tester.getRect(status);
+      final rowBounds = tester.getRect(row);
       notices.show((
         kind: NoticeKind.error,
         text: '分支同步失败',
         scope: 'test · 测试',
       ));
       await tester.pump();
+      expect(tester.getRect(status), statusBounds);
+      expect(tester.getRect(row), rowBounds);
       final position = tester.getTopLeft(banner);
       await tester.pump(const Duration(seconds: 2));
       notices.show((
@@ -294,6 +339,7 @@ void main() {
       await tester.pump();
       expect(banner, findsOneWidget);
       expect(tester.getTopLeft(banner), position);
+      expect(tester.getRect(row), rowBounds);
       expect(
         find.text('请注意 · test · 测试 · Controller / Normal'),
         findsOneWidget,
@@ -302,7 +348,8 @@ void main() {
       expect(banner, findsOneWidget);
       await tester.pump(const Duration(milliseconds: 1));
       expect(banner, findsNothing);
-      expect(find.text('本地快照'), findsOneWidget);
+      expect(tester.getRect(status), statusBounds);
+      expect(tester.getRect(row), rowBounds);
       final upload = find.widgetWithText(FilledButton, '上传');
       expect(tester.widget<FilledButton>(upload).onPressed, isNull);
       expect(notices.recent.map((notice) => notice.text), ['需重新审阅', '分支同步失败']);

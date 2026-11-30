@@ -111,6 +111,36 @@ void main() {
   }
 
   test(
+    'sync distinguishes a usable local snapshot from a total failure',
+    () async {
+      final workspaceWithCache = workspace(FirmwareBranch.test);
+      final initial = await workspaceWithCache.syncWithFallback();
+      expect(initial.problem, isNull);
+
+      final offline = await remote.rename(p.join(temp.path, 'origin-offline'));
+      try {
+        final fallback = await workspaceWithCache.syncWithFallback();
+        expect(fallback.snapshot.revision, initial.snapshot.revision);
+        expect(fallback.problem, contains('fetch'));
+        await expectLater(
+          workspace(FirmwareBranch.main).syncWithFallback(),
+          throwsA(
+            isA<FirmwareProblem>().having(
+              (error) => error.message,
+              'message',
+              contains('clone'),
+            ),
+          ),
+        );
+      } finally {
+        await offline.rename(remote.path);
+      }
+
+      expect((await workspaceWithCache.syncWithFallback()).problem, isNull);
+    },
+  );
+
+  test(
     'clones only requested branches, fast-forwards and pushes exactly the firmware change',
     () async {
       final test = workspace(FirmwareBranch.test);

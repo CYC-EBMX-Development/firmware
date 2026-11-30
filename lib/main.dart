@@ -147,6 +147,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   bool _hasSavedToken = false;
   bool _busy = false;
   bool _synced = false;
+  String? _syncProblem;
   final _notices = FirmwareNotices();
 
   FirmwareWorkspace get _workspace =>
@@ -228,6 +229,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   Future<void> _manageToken() async {
     final oldIdentity = _identity;
+    var cleared = false;
     await showDialog<void>(
       context: context,
       builder: (context) => GitHubTokenDialog(
@@ -249,17 +251,21 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         },
         onClear: () async {
           await _tokens.clear();
+          cleared = true;
           if (mounted) {
             setState(() {
               _hasSavedToken = false;
               _resetSession();
-              _notify(NoticeKind.success, '已清除本机 GitHub Token。');
             });
           }
         },
       ),
     );
-    if (mounted && _identity != null && !identical(oldIdentity, _identity)) {
+    if (!mounted) return;
+    if (cleared && _identity == null) {
+      _notify(NoticeKind.success, '已清除本机 GitHub Token。');
+    }
+    if (_identity != null && !identical(oldIdentity, _identity)) {
       if (_gitReady) {
         await _run(_sync);
       } else {
@@ -279,38 +285,24 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _identity = null;
     _snapshot = null;
     _synced = false;
+    _syncProblem = null;
     if (mounted) _notices.dismiss();
-  }
-
-  Future<void> _readCachedAfter(FirmwareProblem original) async {
-    try {
-      _snapshot = await _workspace.cached();
-    } on FirmwareProblem catch (cached) {
-      throw FirmwareProblem('${original.message}\n无法加载本地快照：${cached.message}');
-    } on FileSystemException catch (cached) {
-      throw FirmwareProblem('${original.message}\n无法加载本地快照：${cached.message}');
-    }
   }
 
   Future<void> _sync() async {
     _synced = false;
+    _syncProblem = null;
+    final workspace = _workspace;
     try {
-      final snapshot = await _workspace.sync();
-      _snapshot = snapshot;
-      _synced = true;
-      switch (snapshot.status) {
-        case WorkspaceStatus.current:
-          _notify(NoticeKind.success, '已同步 ${_branch.name}');
-        case WorkspaceStatus.pendingPush:
-          _notify(NoticeKind.info, '已检查远端，仍有一个提交待推送。');
-        case WorkspaceStatus.diverged:
-          _notify(NoticeKind.warning, '本地待推送提交与远端分叉，请在对应条目恢复改动。');
-      }
+      final result = await workspace.syncWithFallback();
+      _snapshot = result.snapshot;
+      _syncProblem = result.problem;
+      _synced = result.problem == null;
     } on AuthorizationRequired {
       rethrow;
-    } on FirmwareProblem catch (original) {
-      await _readCachedAfter(original);
-      rethrow;
+    } on FirmwareProblem catch (error) {
+      _snapshot = null;
+      throw FirmwareProblem('无法同步分支，也无法使用本地快照。请检查问题后重试。\n${error.message}');
     }
   }
 
@@ -319,6 +311,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       _branch = branch;
       _snapshot = null;
       _synced = false;
+      _syncProblem = null;
       _notices.dismiss();
     });
     await _sync();
@@ -376,6 +369,9 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       builder: (_) => FirmwareVersionDialog(
         version: expected?.version ?? '',
         filename: picked.name,
+        productionVersion: _branch == FirmwareBranch.main
+            ? snapshot.manifest.entry(selected)?.version
+            : null,
       ),
     );
     if (version == null || !mounted) return;
@@ -393,10 +389,13 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   Future<void> _editVersion(EntryKey target) => _run(() async {
     final snapshot = _snapshot!;
     final expected = snapshot.changes[target];
+    final current = snapshot.manifest.entry(target)?.version;
     final version = await showDialog<String>(
       context: context,
       builder: (_) => FirmwareVersionDialog(
-        version: expected?.version ?? snapshot.manifest.entry(target)!.version,
+        version: expected?.version ?? current!,
+        productionVersion: _branch == FirmwareBranch.main ? current : null,
+        allowUnchangedDate: expected?.binaryId == null,
       ),
     );
     if (version == null || !mounted) return;
@@ -421,6 +420,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   Future<void> _publish(FirmwareChange change) => _run(() async {
     var possibleRemoteChange = false;
+    var attemptedPush = false;
     try {
       final snapshot = _snapshot!;
       if (snapshot.status == WorkspaceStatus.diverged) {
@@ -432,11 +432,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           possibleRemoteChange = true;
           _snapshot = await _workspace.recoverChange(change);
           _synced = true;
-          _notify(
-            NoticeKind.success,
-            '已恢复改动，请重新检查上传预览。',
-            target: change.target,
-          );
+          _syncProblem = null;
         }
         return;
       }
@@ -449,6 +445,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           return;
         }
         possibleRemoteChange = true;
+        attemptedPush = true;
         _snapshot = await _workspace.retryPush(
           change,
           productionConfirmed: true,
@@ -470,6 +467,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           return;
         }
         possibleRemoteChange = true;
+        attemptedPush = true;
         _snapshot = await _workspace.publish(
           preview,
           message,
@@ -478,16 +476,34 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         );
       }
       _synced = true;
+      _syncProblem = null;
       _notify(NoticeKind.success, '已上传此条目。', target: change.target);
     } on AuthorizationRequired {
       rethrow;
     } on ReviewRequired catch (original) {
-      await _readCachedAfter(original);
+      _snapshot = await _workspace.cachedAfter(original);
       rethrow;
     } on FirmwareProblem catch (original) {
       if (possibleRemoteChange) {
         _synced = false;
-        await _readCachedAfter(original);
+        _syncProblem = null;
+        final cached = await _workspace.cachedAfter(original);
+        _snapshot = cached;
+        if (attemptedPush &&
+            cached != null &&
+            cached.pendingPush?.target == change.target) {
+          final nextStep = switch (cached.status) {
+            WorkspaceStatus.diverged => '请在对应条目恢复改动。',
+            WorkspaceStatus.pendingPush => '请在对应条目重试推送。',
+            WorkspaceStatus.current => '请先同步分支，再检查此条目的状态。',
+          };
+          _notify(
+            NoticeKind.warning,
+            '未确认推送成功。本地提交已保留，$nextStep\n${original.message}',
+            target: change.target,
+          );
+          return;
+        }
       }
       rethrow;
     }
@@ -500,24 +516,26 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     return FirmwareDesktopScaffold(
       onManageToken: _busy ? null : _manageToken,
       appearance: widget.appearance,
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          FirmwareNoticeArea(notices: _notices),
-          if (workspaceReady) _workspaceHeader(snapshot),
-          if (_busy) const LinearProgressIndicator(),
-          Expanded(
-            child: !workspaceReady
-                ? _loginPanel()
-                : snapshot == null
-                ? Center(
-                    child: Text(
-                      _busy ? '正在同步 ${_branch.name}…' : '没有可显示的固件快照。',
-                    ),
-                  )
-                : _devices(snapshot),
-          ),
-        ],
+      body: FirmwareNoticeArea(
+        notices: _notices,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (workspaceReady) _workspaceHeader(snapshot),
+            if (_busy) const LinearProgressIndicator(),
+            Expanded(
+              child: !workspaceReady
+                  ? _loginPanel()
+                  : snapshot == null
+                  ? Center(
+                      child: Text(
+                        _busy ? '正在同步 ${_branch.name}…' : '没有可显示的固件快照。',
+                      ),
+                    )
+                  : _devices(snapshot),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -584,6 +602,11 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                         ? colors.onPrimaryContainer
                         : colors.onTertiaryContainer,
                   ),
+                if (_syncProblem case final problem?)
+                  TextButton(
+                    onPressed: () => _showSyncDetails(problem),
+                    child: const Text('同步详情'),
+                  ),
                 if (snapshot != null)
                   Text(
                     '${snapshot.changes.length} 条待处理',
@@ -593,6 +616,23 @@ class _FirmwareHomeState extends State<FirmwareHome> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  void _showSyncDetails(String problem) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('正在使用本地快照'),
+        scrollable: true,
+        content: SelectableText('远端同步未完成，普通上传暂不可用。请检查问题后重新同步。\n\n$problem'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
       ),
     );
   }
@@ -1146,9 +1186,13 @@ class FirmwareVersionDialog extends StatefulWidget {
     super.key,
     required this.version,
     this.filename,
+    this.productionVersion,
+    this.allowUnchangedDate = false,
   });
   final String version;
   final String? filename;
+  final String? productionVersion;
+  final bool allowUnchangedDate;
 
   @override
   State<FirmwareVersionDialog> createState() => _VersionDialogState();
@@ -1205,8 +1249,17 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
               FilteringTextInputFormatter.digitsOnly,
               LengthLimitingTextInputFormatter(8),
             ],
-            validator: (value) =>
-                validVersion(value ?? '') ? null : '请输入有效的版本日期',
+            validator: (input) {
+              final value = input ?? '';
+              if (!validVersion(value)) return '请输入有效的版本日期';
+              final previous = widget.productionVersion;
+              if (previous != null &&
+                  (value.compareTo(previous) < 0 ||
+                      (value == previous && !widget.allowUnchangedDate))) {
+                return 'main 的版本日期必须晚于 $previous。';
+              }
+              return null;
+            },
             onFieldSubmitted: (_) => _save(),
           ),
         ],

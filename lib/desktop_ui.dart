@@ -46,9 +46,14 @@ class FirmwareNotices extends ChangeNotifier {
 }
 
 class FirmwareNoticeArea extends StatelessWidget {
-  const FirmwareNoticeArea({super.key, required this.notices});
+  const FirmwareNoticeArea({
+    super.key,
+    required this.notices,
+    required this.body,
+  });
 
   final FirmwareNotices notices;
+  final Widget body;
 
   void _openHistory(BuildContext context, List<FirmwareNotice> recent) {
     showDialog<void>(
@@ -83,26 +88,53 @@ class FirmwareNoticeArea extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: notices,
-    builder: (context, _) => Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton.icon(
-              onPressed: () => _openHistory(context, notices.recent),
-              icon: const Icon(Icons.notifications_outlined),
-              label: const Text('最近通知'),
-            ),
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+          child: TextButton.icon(
+            onPressed: () => _openHistory(context, notices.recent),
+            icon: const Icon(Icons.notifications_outlined),
+            label: const Text('最近通知'),
           ),
-          if (notices.current case final notice?)
-            NoticeBanner(notice: notice, onClose: notices.dismiss),
-        ],
+        ),
       ),
-    ),
+      Expanded(
+        child: ListenableBuilder(
+          listenable: notices,
+          child: body,
+          builder: (context, child) => Stack(
+            fit: StackFit.expand,
+            children: [
+              child!,
+              if (notices.current case final notice?)
+                PositionedDirectional(
+                  top: 0,
+                  start: 20,
+                  end: 20,
+                  child: Align(
+                    alignment: AlignmentDirectional.topEnd,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 460),
+                      child: Material(
+                        elevation: 6,
+                        borderRadius: BorderRadius.circular(12),
+                        child: NoticeBanner(
+                          notice: notice,
+                          onClose: notices.dismiss,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ],
   );
 }
 
@@ -175,6 +207,10 @@ class NoticeBanner extends StatelessWidget {
                         notice.scope == null
                             ? title
                             : '$title · ${notice.scope}',
+                        maxLines: onClose == null ? null : 2,
+                        overflow: onClose == null
+                            ? null
+                            : TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(color: ink),
                       ),
                       const SizedBox(height: 2),

@@ -472,6 +472,29 @@ class FirmwareWorkspace {
 
   Future<WorkspaceSnapshot> sync() => _locked(_sync);
 
+  Future<({WorkspaceSnapshot snapshot, String? problem})>
+  syncWithFallback() async {
+    try {
+      return (snapshot: await sync(), problem: null);
+    } on AuthorizationRequired {
+      rethrow;
+    } on FirmwareProblem catch (error) {
+      final snapshot = await cachedAfter(error);
+      if (snapshot == null) rethrow;
+      return (snapshot: snapshot, problem: error.message);
+    }
+  }
+
+  Future<WorkspaceSnapshot?> cachedAfter(FirmwareProblem original) async {
+    try {
+      return await cached();
+    } on FirmwareProblem catch (cached) {
+      throw FirmwareProblem('${original.message}\n无法加载本地快照：${cached.message}');
+    } on FileSystemException catch (cached) {
+      throw FirmwareProblem('${original.message}\n无法加载本地快照：${cached.message}');
+    }
+  }
+
   Future<WorkspaceSnapshot?> cached() => _locked(() async {
     if (!await Directory(_directory).exists()) return null;
     await _verifyClone();
