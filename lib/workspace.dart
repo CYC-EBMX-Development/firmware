@@ -1,0 +1,599 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+import 'firmware.dart';
+import 'github.dart';
+
+enum WorkspaceStatus { current, pendingPush, diverged }
+
+class WorkspaceSnapshot {
+  const WorkspaceSnapshot({
+    required this.branch,
+    required this.revision,
+    required this.manifest,
+    required this.status,
+    required this.draft,
+  });
+
+  final FirmwareBranch branch;
+  final String revision;
+  final FirmwareManifest manifest;
+  final WorkspaceStatus status;
+  final ReleaseDraft? draft;
+}
+
+class ReviewRequired extends FirmwareProblem {
+  const ReviewRequired() : super('远端已有新提交。草稿已保留，请重新检查发布预览。');
+}
+
+class FirmwareWorkspace {
+  FirmwareWorkspace(
+    this.root,
+    this.branch, {
+    this.identity,
+    String remote = repositoryUrl,
+  }) : _remote = remote {
+    if (identity != null && remote != repositoryUrl) {
+      throw ArgumentError(
+        'Credentials may only be used with the firmware repository.',
+      );
+    }
+  }
+
+  final Directory root;
+  final FirmwareBranch branch;
+  final GitHubIdentity? identity;
+  final String _remote;
+  String get _directory => p.join(root.path, branch.name);
+  String get _branchRef => 'refs/heads/${branch.name}';
+  String get _upstream => 'refs/remotes/origin/${branch.name}';
+  File get _draftFile => File(p.join(root.path, '${branch.name}-draft.json'));
+
+  static Future<void> checkGit() async {
+    try {
+      final result = await Process.run('git', ['--version']);
+      final version = RegExp(
+        r'^git version (\d+)\.(\d+)',
+      ).firstMatch(result.stdout as String);
+      if (result.exitCode == 0 && version != null) {
+        final major = int.parse(version[1]!);
+        final minor = int.parse(version[2]!);
+        if (major > 2 || (major == 2 && minor >= 31)) return;
+        throw const FirmwareProblem('Git 版本过旧，请升级到 Git 2.31 或更新版本。');
+      }
+    } on ProcessException {
+      // The desktop process may have a different PATH from the user's shell.
+    }
+    throw const FirmwareProblem('找不到可用的 Git。请安装 Git 并将其加入系统 PATH，然后重试。');
+  }
+
+  Map<String, String> _environment({
+    required bool network,
+    String? index,
+    bool author = false,
+  }) {
+    final authorization = network ? identity : null;
+    final config = {
+      'core.autocrlf': 'false',
+      'core.fsmonitor': 'false',
+      'core.hooksPath': '.git/firmware-tool-disabled-hooks',
+      'credential.helper': '',
+      'http.followRedirects': 'false',
+      'http.sslVerify': 'true',
+      'http.lowSpeedLimit': '1',
+      'http.lowSpeedTime': '60',
+      if (authorization != null)
+        'http.$repositoryUrl.extraHeader':
+            'Authorization: Basic ${_basic(authorization)}',
+    }.entries.toList();
+    return {
+      for (final entry in Platform.environment.entries)
+        if (!entry.key.toUpperCase().startsWith('GIT_')) entry.key: entry.value,
+      'GIT_TERMINAL_PROMPT': '0',
+      'GIT_CONFIG_NOSYSTEM': '1',
+      'GIT_CONFIG_GLOBAL': Platform.isWindows ? 'NUL' : '/dev/null',
+      'GIT_CONFIG_COUNT': '${config.length}',
+      for (var i = 0; i < config.length; i++) ...{
+        'GIT_CONFIG_KEY_$i': config[i].key,
+        'GIT_CONFIG_VALUE_$i': config[i].value,
+      },
+      if (index != null) 'GIT_INDEX_FILE': index,
+      if (author) ...{
+        'GIT_AUTHOR_NAME': identity?.login ?? 'firmware-tool',
+        'GIT_AUTHOR_EMAIL': identity?.email ?? 'firmware-tool@example.invalid',
+        'GIT_COMMITTER_NAME': identity?.login ?? 'firmware-tool',
+        'GIT_COMMITTER_EMAIL':
+            identity?.email ?? 'firmware-tool@example.invalid',
+      },
+    };
+  }
+
+  String _basic(GitHubIdentity identity) =>
+      base64Encode(utf8.encode('${identity.login}:${identity.token}'));
+
+  Future<Uint8List> _git(
+    List<String> args, {
+    String? workingDirectory,
+    String? index,
+    List<int>? input,
+    bool network = false,
+    bool author = false,
+  }) async {
+    try {
+      final process = await Process.start(
+        'git',
+        args,
+        workingDirectory: workingDirectory ?? _directory,
+        environment: _environment(
+          network: network,
+          index: index,
+          author: author,
+        ),
+        includeParentEnvironment: false,
+      );
+      final output = process.stdout
+          .fold(BytesBuilder(copy: false), (bytes, data) => bytes..add(data))
+          .then((bytes) => bytes.takeBytes());
+      final errors = process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      final stdin = () async {
+        try {
+          if (input != null) process.stdin.add(input);
+          await process.stdin.close();
+          return true;
+        } on IOException {
+          return false;
+        }
+      }();
+      final (
+        bytes,
+        stderr,
+        status,
+        inputWritten,
+      ) = await (output, errors, process.exitCode, stdin).wait.timeout(
+        const Duration(minutes: 5),
+        onTimeout: () {
+          process.kill();
+          throw FirmwareProblem('Git ${args.first} 超时，请检查连接和本地工作区。');
+        },
+      );
+      if (status != 0) {
+        var details = stderr.trim();
+        if (network && args.first == 'push') {
+          final remoteStatus = utf8.decode(bytes, allowMalformed: true).trim();
+          if (remoteStatus.isNotEmpty) {
+            details = '$details\n$remoteStatus'.trim();
+          }
+        }
+        final account = identity;
+        if (account != null) {
+          details = details
+              .replaceAll(account.token, '[REDACTED]')
+              .replaceAll(_basic(account), '[REDACTED]');
+        }
+        if (network &&
+            RegExp(
+              r'\b401\b|invalid username or token|authentication failed',
+              caseSensitive: false,
+            ).hasMatch(details)) {
+          throw const AuthorizationRequired('GitHub 授权已失效，请更换 Token。');
+        }
+        throw FirmwareProblem(
+          'Git ${args.first} 失败（$status）${details.isEmpty ? '' : '：\n$details'}',
+        );
+      }
+      if (!inputWritten) throw FirmwareProblem('无法向 Git ${args.first} 写入数据。');
+      return bytes;
+    } on ProcessException {
+      throw const FirmwareProblem('无法启动 Git。请检查 Git 是否仍在系统 PATH 中，工作区是否可访问。');
+    }
+  }
+
+  Future<String> _text(
+    List<String> args, {
+    String? index,
+    List<int>? input,
+    bool author = false,
+  }) async => utf8
+      .decode(await _git(args, index: index, input: input, author: author))
+      .trim();
+
+  Future<T> _locked<T>(Future<T> Function() action) async {
+    await root.create(recursive: true);
+    final lock = await File(
+      p.join(root.path, '${branch.name}.lock'),
+    ).open(mode: FileMode.append);
+    try {
+      try {
+        await lock.lock(FileLock.exclusive);
+      } on FileSystemException {
+        throw const FirmwareProblem('该分支工作区正在被另一个工具窗口使用。');
+      }
+      return await action();
+    } finally {
+      await lock.close();
+    }
+  }
+
+  Future<void> _ensureClone() async {
+    if (await Directory(_directory).exists()) {
+      await _verifyClone();
+      return;
+    }
+    final temp = await root.createTemp('cloning-');
+    try {
+      final checkout = p.join(temp.path, 'checkout');
+      await _git(
+        [
+          'clone',
+          '--no-tags',
+          '--no-local',
+          '--single-branch',
+          '--template=',
+          '--branch',
+          branch.name,
+          '--',
+          _remote,
+          checkout,
+        ],
+        workingDirectory: root.path,
+        network: true,
+      );
+      await Directory(checkout).rename(_directory);
+    } finally {
+      await temp.delete(recursive: true);
+    }
+    await _verifyClone();
+  }
+
+  Future<void> _verifyClone() async {
+    final directoryType = await FileSystemEntity.type(
+      _directory,
+      followLinks: false,
+    );
+    final gitType = await FileSystemEntity.type(
+      p.join(_directory, '.git'),
+      followLinks: false,
+    );
+    if (directoryType != FileSystemEntityType.directory ||
+        gitType != FileSystemEntityType.directory ||
+        await _text(['symbolic-ref', 'HEAD']) != _branchRef ||
+        await _text(['remote', 'get-url', 'origin']) != _remote) {
+      throw FirmwareProblem('不是预期的 ${branch.name} 固件工作区，已停止操作。');
+    }
+    if ((await _text([
+      'status',
+      '--porcelain=v1',
+      '--untracked-files=all',
+    ])).isNotEmpty) {
+      throw FirmwareProblem('本地 ${branch.name} 工作区有工具之外的改动。请保留这些文件并清理工作区后重试。');
+    }
+  }
+
+  Future<ReleaseDraft?> _readDraft() async {
+    if (!await _draftFile.exists()) return null;
+    try {
+      return ReleaseDraft.fromJson(jsonDecode(await _draftFile.readAsString()));
+    } on FormatException {
+      throw const FirmwareProblem('本地发布草稿损坏，未执行发布。');
+    } on ArgumentError {
+      throw const FirmwareProblem('本地发布草稿格式不受支持，未执行发布。');
+    }
+  }
+
+  Future<void> _writeDraft(ReleaseDraft draft) async {
+    final temp = await root.createTemp('draft-');
+    try {
+      final file = File(p.join(temp.path, 'draft.json'));
+      await file.writeAsString(jsonEncode(draft.toJson()), flush: true);
+      await file.rename(_draftFile.path);
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  }
+
+  Future<String> _head() => _text(['rev-parse', 'HEAD']);
+
+  Future<List<int>> _blob(String revision, String file, {String? index}) =>
+      _git(['cat-file', 'blob', '$revision:$file'], index: index);
+
+  Future<FirmwareManifest> _manifest(String revision) async =>
+      FirmwareManifest.read(
+        await _blob(revision, manifestPath),
+        await _blob(revision, checksumPath),
+      );
+
+  Future<void> _fetch() async {
+    await _git([
+      'fetch',
+      '--no-tags',
+      '--no-recurse-submodules',
+      '--',
+      _remote,
+      '+$_branchRef:$_upstream',
+    ], network: true);
+  }
+
+  Future<void> _advance(String revision) async {
+    await _git([
+      'merge',
+      '--ff-only',
+      '--no-overwrite-ignore',
+      '--no-edit',
+      revision,
+    ]);
+  }
+
+  Future<WorkspaceSnapshot> _snapshot(
+    String revision,
+    WorkspaceStatus status,
+    ReleaseDraft? draft,
+  ) async => WorkspaceSnapshot(
+    branch: branch,
+    revision: revision,
+    manifest: await _manifest(revision),
+    status: status,
+    draft: draft,
+  );
+
+  Future<WorkspaceStatus> _relationship(String head, String remote) async {
+    final counts = (await _text([
+      'rev-list',
+      '--left-right',
+      '--count',
+      '$head...$remote',
+    ])).split(RegExp(r'\s+'));
+    if (counts[0] == '0') return WorkspaceStatus.current;
+    return counts[1] == '0'
+        ? WorkspaceStatus.pendingPush
+        : WorkspaceStatus.diverged;
+  }
+
+  Future<WorkspaceSnapshot> _sync() async {
+    await _ensureClone();
+    await _fetch();
+    final head = await _head();
+    final remote = await _text(['rev-parse', _upstream]);
+    var draft = await _readDraft();
+    final status = await _relationship(head, remote);
+    if (status != WorkspaceStatus.current) {
+      if (draft?.pendingCommit != head) {
+        throw const FirmwareProblem('本地存在无法确认来源的提交，已停止同步和发布。');
+      }
+      return _snapshot(head, status, draft);
+    }
+    if (head != remote) {
+      await _manifest(remote);
+      await _advance(remote);
+    }
+    if (draft?.pendingCommit case final commit?) {
+      if (head == commit) {
+        await _draftFile.delete();
+        draft = null;
+      } else {
+        draft = draft!.revise();
+        await _writeDraft(draft);
+      }
+    }
+    return _snapshot(remote, WorkspaceStatus.current, draft);
+  }
+
+  Future<WorkspaceSnapshot> sync() => _locked(_sync);
+
+  Future<WorkspaceSnapshot?> cached() => _locked(() async {
+    if (!await Directory(_directory).exists()) return null;
+    await _verifyClone();
+    final head = await _head();
+    final status = await _relationship(
+      head,
+      await _text(['rev-parse', _upstream]),
+    );
+    return _snapshot(head, status, await _readDraft());
+  });
+
+  Future<WorkspaceSnapshot> saveDraft(ReleaseDraft draft) => _locked(() async {
+    await _verifyClone();
+    if ((await _readDraft())?.pendingCommit != null) {
+      throw const FirmwareProblem('已有待推送提交，请先完成推送或恢复草稿。');
+    }
+    validateBinaryName(draft.filename);
+    if (draft.binary.isEmpty || draft.binary.length > maxBinaryBytes) {
+      throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
+    }
+    await _writeDraft(draft);
+    return _snapshot(await _head(), WorkspaceStatus.current, draft);
+  });
+
+  Future<ReleasePreview> _prepare(String revision, ReleaseDraft draft) async {
+    validateBinaryName(draft.filename);
+    final binary = 'cyc/${draft.filename}';
+    final entries = utf8.decode(await _git(['ls-tree', '-z', '$revision:cyc']));
+    var includeBinary = true;
+    for (final record
+        in entries.split('\u0000').where((record) => record.isNotEmpty)) {
+      final tab = record.indexOf('\t');
+      final name = record.substring(tab + 1);
+      if (name.toLowerCase() != draft.filename.toLowerCase()) continue;
+      if (name != draft.filename || !record.startsWith('100')) {
+        throw const FirmwareProblem('存在同名或仅大小写不同的固件路径，不能覆盖。');
+      }
+      final previous = await _blob(revision, binary);
+      if (!_equal(previous, draft.binary)) {
+        throw const FirmwareProblem('存在内容不同的同名固件。请重命名新文件后重试。');
+      }
+      includeBinary = false;
+    }
+    final preview = (await _manifest(revision)).prepare(
+      branch: branch,
+      revision: revision,
+      draft: draft,
+      includeBinary: includeBinary,
+    );
+    for (final path in [manifestPath, checksumPath]) {
+      if (_equal(preview.files[path]!, await _blob(revision, path))) {
+        preview.files.remove(path);
+      }
+    }
+    if (preview.files.isEmpty) throw const FirmwareProblem('固件和版本没有变化，无需上传。');
+    return preview;
+  }
+
+  bool _equal(List<int> first, List<int> second) {
+    if (first.length != second.length) return false;
+    for (var i = 0; i < first.length; i++) {
+      if (first[i] != second[i]) return false;
+    }
+    return true;
+  }
+
+  Future<ReleasePreview> preview() => _locked(() async {
+    await _verifyClone();
+    final draft = await _readDraft();
+    if (draft == null || draft.pendingCommit != null) {
+      throw const FirmwareProblem('没有可预览的草稿。');
+    }
+    return _prepare(await _head(), draft);
+  });
+
+  Future<WorkspaceSnapshot> publish(
+    ReleasePreview approved,
+    String message, {
+    required bool productionConfirmed,
+    required bool rollbackConfirmed,
+  }) => _locked(() async {
+    final snapshot = await _sync();
+    final draft = snapshot.draft;
+    if (approved.branch != branch ||
+        snapshot.revision != approved.revision ||
+        snapshot.status != WorkspaceStatus.current ||
+        draft == null ||
+        draft.kind != approved.draft.kind ||
+        draft.target != approved.draft.target ||
+        draft.filename != approved.draft.filename ||
+        draft.version != approved.draft.version ||
+        !_equal(draft.binary, approved.draft.binary)) {
+      throw const ReviewRequired();
+    }
+    final preview = await _prepare(snapshot.revision, draft);
+    if (message.trim().isEmpty || message.contains('\u0000')) {
+      throw const FirmwareProblem('请输入有效的提交说明。');
+    }
+    if ((branch == FirmwareBranch.main && !productionConfirmed) ||
+        (preview.rollback && !rollbackConfirmed)) {
+      throw const FirmwareProblem('请先确认生产发布或同日／回退发布。');
+    }
+    final commit = await _commit(preview, message.trim());
+    await _writeDraft(draft.revise(commit: commit));
+    await _advance(commit);
+    return _push(commit);
+  });
+
+  Future<String> _commit(ReleasePreview preview, String message) async {
+    final temp = await root.createTemp('index-');
+    final index = p.join(temp.path, 'index');
+    try {
+      // Build the commit without editing the checkout or depending on Git filters.
+      await _git(['read-tree', preview.revision], index: index);
+      for (final file in preview.files.entries) {
+        final object = await _text([
+          'hash-object',
+          '-w',
+          '--no-filters',
+          '--stdin',
+        ], input: file.value);
+        await _git([
+          'update-index',
+          '--add',
+          '--cacheinfo',
+          '100644,$object,${file.key}',
+        ], index: index);
+      }
+      final stagedManifest = await _manifestFromIndex(index);
+      final target = stagedManifest.entry(preview.draft.target);
+      if (target?.data['md5'] != preview.binaryChecksum ||
+          target?.filename != preview.draft.filename ||
+          firmwareChecksum(
+                await _blob('', 'cyc/${preview.draft.filename}', index: index),
+              ) !=
+              preview.binaryChecksum) {
+        throw const FirmwareProblem('待发布的文件与清单校验不一致，已停止提交。');
+      }
+      final tree = await _text(['write-tree'], index: index);
+      return _text(
+        [
+          'commit-tree',
+          tree,
+          '-p',
+          preview.revision,
+          '--no-gpg-sign',
+          '-F',
+          '-',
+        ],
+        input: utf8.encode('$message\n'),
+        author: true,
+      );
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  }
+
+  Future<FirmwareManifest> _manifestFromIndex(String index) async =>
+      FirmwareManifest.read(
+        await _blob('', manifestPath, index: index),
+        await _blob('', checksumPath, index: index),
+      );
+
+  Future<WorkspaceSnapshot> _push(String revision) async {
+    await _git([
+      'push',
+      '--porcelain',
+      '--no-verify',
+      '--recurse-submodules=no',
+      '--',
+      _remote,
+      '$revision:$_branchRef',
+    ], network: true);
+    await _git(['update-ref', _upstream, revision]);
+    await _draftFile.delete();
+    return _snapshot(revision, WorkspaceStatus.current, null);
+  }
+
+  Future<WorkspaceSnapshot> retryPush({required bool productionConfirmed}) =>
+      _locked(() async {
+        final snapshot = await _sync();
+        if (snapshot.status == WorkspaceStatus.current &&
+            snapshot.draft == null) {
+          return snapshot;
+        }
+        if (snapshot.status != WorkspaceStatus.pendingPush) {
+          throw const FirmwareProblem('此提交不能直接重试推送。请先同步或恢复草稿。');
+        }
+        if (branch == FirmwareBranch.main && !productionConfirmed) {
+          throw const FirmwareProblem('请先确认生产发布。');
+        }
+        return _push(snapshot.revision);
+      });
+
+  Future<WorkspaceSnapshot> recoverDraft() => _locked(() async {
+    final snapshot = await _sync();
+    if (snapshot.status != WorkspaceStatus.diverged || snapshot.draft == null) {
+      throw const FirmwareProblem('没有需要恢复的分叉草稿。');
+    }
+    final remote = await _text(['rev-parse', _upstream]);
+    await _manifest(remote);
+    await _git([
+      'update-ref',
+      'refs/firmware-tool/recovery/${snapshot.revision}',
+      snapshot.revision,
+    ]);
+    await _git(['reset', '--keep', remote]);
+    final draft = snapshot.draft!.revise();
+    await _writeDraft(draft);
+    return _snapshot(remote, WorkspaceStatus.current, draft);
+  });
+}
