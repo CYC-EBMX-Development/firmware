@@ -1,10 +1,12 @@
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -12,6 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'desktop_ui.dart';
 import 'firmware.dart';
 import 'github.dart';
+import 'update_ui.dart';
+import 'updates.dart';
 import 'workspace.dart';
 
 void main() => runApp(const FirmwareTool());
@@ -145,10 +149,16 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   WorkspaceSnapshot? _snapshot;
   bool _gitReady = false;
   bool _hasSavedToken = false;
+  String? _updateToken;
   bool _busy = false;
+  bool _installingUpdate = false;
   bool _synced = false;
   String? _syncProblem;
   final _notices = FirmwareNotices();
+  late final _updates = GitHubUpdates(
+    _client,
+    Directory(p.join(Directory.systemTemp.path, updateDirectoryName)),
+  );
 
   FirmwareWorkspace get _workspace =>
       FirmwareWorkspace(_root!, _branch, identity: _identity);
@@ -167,12 +177,13 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   }
 
   Future<void> _run(Future<void> Function() action, {EntryKey? target}) async {
-    if (_busy) return;
+    if (_busy || _installingUpdate) return;
     setState(() => _busy = true);
     try {
       await action();
     } on AuthorizationRequired catch (error) {
       _resetSession();
+      _updateToken = null;
       var message = error.message;
       try {
         await _tokens.clear();
@@ -214,6 +225,8 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   Future<void> _start() => _run(() async {
     final token = await _tokens.read();
+    if (!mounted) return;
+    setState(() => _updateToken = token);
     _hasSavedToken = token != null;
     if (token == null) {
       _resetSession();
@@ -228,6 +241,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   });
 
   Future<void> _manageToken() async {
+    if (_busy || _installingUpdate) return;
     final oldIdentity = _identity;
     var cleared = false;
     await showDialog<void>(
@@ -255,6 +269,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           if (mounted) {
             setState(() {
               _hasSavedToken = false;
+              _updateToken = null;
               _resetSession();
             });
           }
@@ -278,6 +293,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _resetSession();
     _identity = identity;
     _hasSavedToken = true;
+    _updateToken = identity.token;
   }
 
   void _resetSession() {
@@ -511,16 +527,58 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   @override
   Widget build(BuildContext context) {
+    if (!Platform.isWindows || !kReleaseMode) return _buildHome();
+    return FirmwareUpdates(
+      token: _updateToken,
+      busy: _busy,
+      service: _updates,
+      install: _installUpdate,
+      builder: (updates, progress, drawerChanged) => _buildHome(
+        updates: updates,
+        updateProgress: progress,
+        drawerChanged: drawerChanged,
+      ),
+    );
+  }
+
+  Future<void> _installUpdate(DownloadedUpdate update) async {
+    if (_busy || _installingUpdate) {
+      throw const FirmwareProblem('请等待当前固件操作完成，再安装更新。');
+    }
+    setState(() => _installingUpdate = true);
+    try {
+      await const MethodChannel('cyc.firmware_tool/update').invokeMethod<void>(
+        'install',
+        {'path': update.file.path, 'sha256': update.release.sha256Hex},
+      );
+    } on PlatformException catch (error) {
+      if (error.code == 'invalid_installer') {
+        throw const InvalidUpdateInstaller();
+      }
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _installingUpdate = false);
+    }
+  }
+
+  Widget _buildHome({
+    Widget? updates,
+    Widget? updateProgress,
+    ValueChanged<bool>? drawerChanged,
+  }) {
     final snapshot = _snapshot;
     final workspaceReady = _identity != null && _gitReady;
     return FirmwareDesktopScaffold(
-      onManageToken: _busy ? null : _manageToken,
+      onManageToken: _busy || _installingUpdate ? null : _manageToken,
       appearance: widget.appearance,
+      updates: updates,
+      onDrawerChanged: drawerChanged,
       body: FirmwareNoticeArea(
         notices: _notices,
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (updateProgress != null) updateProgress,
             if (workspaceReady) _workspaceHeader(snapshot),
             if (_busy) const LinearProgressIndicator(),
             Expanded(

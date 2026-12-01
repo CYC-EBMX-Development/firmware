@@ -1,8 +1,15 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "update_handoff.h"
+
+namespace {
+constexpr UINT kCloseForUpdate = WM_APP + 1;
+}
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +32,44 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  update_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "cyc.firmware_tool/update",
+          &flutter::StandardMethodCodec::GetInstance());
+  update_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() != "install") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+        if (args) {
+          const auto path = args->find(flutter::EncodableValue("path"));
+          const auto hash = args->find(flutter::EncodableValue("sha256"));
+          if (path != args->end() && hash != args->end()) {
+            const auto* file = std::get_if<std::string>(&path->second);
+            const auto* sha256 = std::get_if<std::string>(&hash->second);
+            if (file && sha256) {
+              if (!PostMessage(GetHandle(), kCloseForUpdate, 0, 0)) {
+                result->Error("handoff_failed");
+                return;
+              }
+              switch (StartInstallerAfterExit(*file, *sha256)) {
+                case UpdateHandoff::kReady:
+                  close_for_update_ = true;
+                  result->Success();
+                  return;
+                case UpdateHandoff::kLaunchFailed:
+                  result->Error("handoff_failed");
+                  return;
+                case UpdateHandoff::kInvalidInstaller:
+                  break;
+              }
+            }
+          }
+        }
+        result->Error("invalid_installer");
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +85,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  update_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +97,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kCloseForUpdate) {
+    if (close_for_update_) DestroyWindow(hwnd);
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -268,11 +268,15 @@ class FirmwareDesktopScaffold extends StatefulWidget {
     required this.body,
     required this.onManageToken,
     this.appearance,
+    this.updates,
+    this.onDrawerChanged,
   });
 
   final Widget body;
   final VoidCallback? onManageToken;
   final Widget? appearance;
+  final Widget? updates;
+  final ValueChanged<bool>? onDrawerChanged;
 
   @override
   State<FirmwareDesktopScaffold> createState() =>
@@ -285,7 +289,8 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
   Future<String> _readVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
-      return info.version.trim().isEmpty ? '不可用' : info.version;
+      final version = info.version.trim().split('+').first;
+      return version.isEmpty ? '不可用' : version;
     } on PlatformException {
       return '不可用';
     } on MissingPluginException {
@@ -360,6 +365,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
                   ),
                 ),
               ),
+              if (widget.updates case final updates?) updates,
             ],
           ),
         ),
@@ -380,6 +386,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
               backgroundColor: colors.surfaceContainerLow,
             ),
       drawer: wide ? null : Drawer(child: _sidebar(inDrawer: true)),
+      onDrawerChanged: widget.onDrawerChanged,
       body: Row(
         children: [
           if (wide) ...[

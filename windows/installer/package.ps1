@@ -75,9 +75,10 @@ try {
 $manifest = Join-Path $build 'install_manifest.txt'
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { throw "CMake install manifest missing: $manifest." }
 $releasePrefix = "$release\"
-# CMake lists installed DLLs and assets, but may omit the runner already at its destination.
+# CMake may omit executables that are already at their destination.
 $bundleFiles = @(
     $runner
+    'firmware_update_launcher.exe'
     foreach ($entry in Get-Content -LiteralPath $manifest -Encoding UTF8) {
         if (-not $entry) { continue }
         $file = [IO.Path]::GetFullPath($entry)
@@ -101,11 +102,12 @@ foreach ($relative in $bundleFiles) {
 }
 
 $version = (Get-Item -LiteralPath (Join-Path $release $runner)).VersionInfo
-if ($version.FileVersion -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$') {
+if ($version.FileVersion -notmatch '^(?<release>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:\+[0-9]+)?$') {
     throw "Invalid application version in $($runner): '$($version.FileVersion)'."
 }
+$releaseVersion = $Matches.release
 $numericVersion = "$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart).$($version.FilePrivatePart)"
-$installerName = "FirmwareTool-$($version.FileVersion)-windows-x64-Setup"
+$installerName = "FirmwareTool-$releaseVersion-windows-x64-Setup"
 $crtFiles = @(Get-ReleaseCrt $build)
 
 $staging = Join-Path $output ('.package-' + [Guid]::NewGuid().ToString('N'))
@@ -124,7 +126,7 @@ try {
         Copy-Item -LiteralPath $dll.FullName -Destination $payload
     }
 
-    & $iscc "/DAppVersion=$($version.FileVersion)" "/DNumericVersion=$numericVersion" `
+    & $iscc "/DAppVersion=$releaseVersion" "/DNumericVersion=$numericVersion" `
         "/DPayloadDir=$payload" "/DOutputDirectory=$staging" "/DInstallerName=$installerName" `
         (Join-Path $PSScriptRoot 'firmware_tool.iss')
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit $LASTEXITCODE)." }

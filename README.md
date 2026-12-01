@@ -15,6 +15,14 @@ Flutter 桌面应用，只支持 macOS 12+ 和 Windows。应用只管理 `CYC-EB
 
 每次上传一个设备／变体。支持非空、不超过 100 MiB 的 `.bin`；文件名允许字母、数字、空格、点、横线和下划线。已存在的同名文件只有字节完全相同时才会复用。工具自动更新 `cyc/firmware.json` 和 `cyc/firmware.md5`。仅改日期会保留原固件、固件 MD5 和更新说明；更换固件时移除该条目的旧说明引用，但保留旧说明文件、旧固件文件及其他条目。
 
+## 更新应用
+
+Windows x64 正式版默认在启动后后台检查应用更新；可在侧栏关闭「自动检查更新」，也可随时点「检查更新」。将鼠标悬停在状态标签上可查看详情。检查使用本机已保存的 GitHub Token；未授权时不会自动弹窗，保存有效 Token 后会补查。macOS 暂不提供应用内更新。
+
+发现新版后，先显示版本号、安装包大小和 GitHub Release 的「更新内容」。点「下载更新」才开始下载，可查看进度或取消。通过 SHA-256 校验后再询问是否「退出并安装」；选「稍后」可从侧栏继续本次运行中已经下载的更新。应用不会打断编辑、同步或发布，也不会静默安装。安装向导沿用原有安装目录，并保留本机设置、Token 和未发布改动。
+
+旧版没有更新入口时，需要用浏览器登录有仓库读取权限的 GitHub 账号，从 Releases 手动下载并覆盖安装一次。更新失败时也可用此方法。内部试用包可能未签名并触发 SmartScreen；SHA-256 校验只确认完整性，不能证明发布者身份。对包的来源有疑问时，请取消安装并联系发布者。
+
 ## 创建 GitHub Token
 
 请使用对 `CYC-EBMX-Development/firmware` 具有 **Write** 或更高权限的 GitHub 账号，并为 Token 设置有效期。也可在 GitHub 中依次打开 **Settings → Developer settings → Personal access tokens**，选择所需类型。
@@ -69,9 +77,24 @@ Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支
 .\build_windows.bat
 ```
 
-脚本会构建 Windows x64 Release，打包 DLL、Flutter 资源和 x64 MSVC 运行库，成功后打印安装包路径；失败时暂停，便于查看错误。例如，`1.0.0+1` 对应 `build\windows\installer\FirmwareTool-1.0.0+1-windows-x64-Setup.exe`。只需分发这个安装包，不用另附 DLL。
+脚本会构建 Windows x64 Release，打包 DLL、Flutter 资源和 x64 MSVC 运行库，成功后打印安装包路径；失败时暂停，便于查看错误。例如，`1.0.0+1` 对应 `build\windows\installer\FirmwareTool-1.0.0-windows-x64-Setup.exe`。构建号不参与更新比较，也不出现在安装包名称中。只需分发这个安装包，不用另附 DLL。
 
 在 Windows 10 或 11 x64 上双击安装包，无需管理员权限，也不用安装 Flutter、Visual Studio 或额外的 MSVC 运行库。安装后从开始菜单打开 **CYC Firmware Tool**；覆盖安装或从「设置 → 应用」卸载都不会清除应用数据和已保存的凭据。用于同步和发布的 Git 2.31+ 仍需单独安装并加入 `PATH`。安装包未签名，Windows SmartScreen 可能提示未知发布者；请仅使用可信渠道取得的内部安装包。
+
+### 发布 Windows 应用更新
+
+1. 在 `tool` 分支将 `pubspec.yaml` 中的三段版本号升为比已发布版本更高的值，如 `1.1.0`。只改变 `+` 后的构建号不会被当成更新；已发布的三段版本不要用于重新发行不同内容。
+2. 打包并用旧版执行一次覆盖安装测试。内部试用可用未签名包，正式推广前请使用公司的 Authenticode 签名；签名后再上传。
+3. 在现有私有仓库的 **Releases → Draft a new release** 中创建 `tool-v1.1.0` 标签，指向实际打包的提交。将 `FirmwareTool-1.1.0-windows-x64-Setup.exe` 作为资产上传，不提交到 Git，也不要标为 Pre-release。
+4. 在 Release 描述中写「新增 / 修复 / 注意事项」；应用会将这段内容以文本形式展示，例如：
+
+   ```text
+   新增：支持侧栏手动检查更新。
+   修复：切换分支后正确显示同步状态。
+   注意事项：安装开始前会关闭应用。
+   ```
+
+5. 确认对应的 Windows 附件已上传完成、GitHub [Release 资产 API](https://docs.github.com/rest/releases/assets#get-a-release-asset) 返回的 `digest` 是该包的 `sha256`（可与 `Get-FileHash -Algorithm SHA256 <安装包路径>` 核对），再正式发布。用已授权的旧版确认能看到说明、下载成功，并且安装后显示新版本。
 
 ## 同步或发布失败
 
