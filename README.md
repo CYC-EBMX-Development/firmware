@@ -36,7 +36,7 @@ Flutter 桌面应用，只支持 macOS 12+ 和 Windows。应用只管理 `CYC-EB
 
 ## 本地开发和打包
 
-先安装 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode 和 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。在项目根目录运行：
+本地开发推荐使用 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode 和 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。使用 FVM 时，在项目根目录运行：
 
 ```shell
 fvm install
@@ -55,9 +55,23 @@ fvm flutter build macos --release
 fvm flutter build windows --release
 ```
 
-macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 `build/windows/x64/runner/Release/`（分发时保留整个目录）。如果升级后因旧的构建缓存报错，先运行 `fvm flutter clean` 和 `fvm flutter pub get`，再重新构建。
+macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 `build/windows/x64/runner/Release/`。如果直接分发 Windows 构建产物，不能只复制 EXE；应保留整个 Release 目录，并确保目标机具有 x64 MSVC 运行库。如果升级后因旧的构建缓存报错，先运行 `fvm flutter clean` 和 `fvm flutter pub get`，再重新构建。
 
 Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支。Windows CI 在 `windows-2022` 上读取同一份 `.fvmrc`，执行分析、测试和 Release 构建。
+
+### Windows 安装包
+
+在 Windows x64 开发机上，除上述 Visual Studio C++ 工具链外，还需安装 [Inno Setup 6.7 或更新版本](https://jrsoftware.org/isdl.php)。组织内部使用也请参阅 Inno Setup 的[商业许可说明](https://jrsoftware.org/inno-setup/purchase)。如果 Inno Setup 不在默认安装位置，请把 `ISCC.exe` 所在目录加入 `PATH`。
+
+脚本优先使用 `PATH` 上的 `fvm`（首次需运行 `fvm install`）。如果找不到 `fvm`，则直接使用 `PATH` 上的 `flutter`，推荐使用与 [`.fvmrc`](.fvmrc) 一致的版本。双击项目根目录的 [`build_windows.bat`](build_windows.bat)，或在终端运行：
+
+```powershell
+.\build_windows.bat
+```
+
+脚本会构建 Windows x64 Release，打包 DLL、Flutter 资源和 x64 MSVC 运行库，成功后打印安装包路径；失败时暂停，便于查看错误。例如，`1.0.0+1` 对应 `build\windows\installer\FirmwareTool-1.0.0+1-windows-x64-Setup.exe`。只需分发这个安装包，不用另附 DLL。
+
+在 Windows 10 或 11 x64 上双击安装包，无需管理员权限，也不用安装 Flutter、Visual Studio 或额外的 MSVC 运行库。安装后从开始菜单打开 **CYC Firmware Tool**；覆盖安装或从「设置 → 应用」卸载都不会清除应用数据和已保存的凭据。用于同步和发布的 Git 2.31+ 仍需单独安装并加入 `PATH`。安装包未签名，Windows SmartScreen 可能提示未知发布者；请仅使用可信渠道取得的内部安装包。
 
 ## 同步或发布失败
 
