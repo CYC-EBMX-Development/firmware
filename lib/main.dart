@@ -14,7 +14,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'desktop_ui.dart';
 import 'firmware.dart';
 import 'github.dart';
-import 'local_firmware.dart';
 import 'update_ui.dart';
 import 'updates.dart';
 import 'workspace.dart';
@@ -394,18 +393,14 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     if (selection == null || !mounted) return;
     final filename = selection.filename;
     if (filename == null) throw const FirmwareProblem('缺少发布文件名，请重新选择固件。');
-    _snapshot = await withLocalFirmwareName(
-      File(picked.path),
-      filename,
-      (source) async => _workspace.saveFirmware(
-        target: selected,
-        kind: expected?.kind ?? kind,
-        version: selection.version,
-        filename: filename,
-        binary: await source.readAsBytes(),
-        baseRevision: snapshot.revision,
-        expected: expected,
-      ),
+    _snapshot = await _workspace.saveFirmware(
+      target: selected,
+      kind: expected?.kind ?? kind,
+      version: selection.version,
+      filename: filename,
+      binary: await picked.readAsBytes(),
+      baseRevision: snapshot.revision,
+      expected: expected,
     );
   }, target: target);
 
@@ -1523,9 +1518,8 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
               TextFormField(
                 controller: filename,
                 decoration: const InputDecoration(
-                  labelText: '固件文件名',
-                  helperText: '保存时会在原目录重命名；请保留 .bin 后缀。',
-                  helperMaxLines: 2,
+                  labelText: '发布文件名',
+                  helperText: '仅用于上传，本地文件名不变。',
                   errorMaxLines: 5,
                 ),
                 textInputAction: TextInputAction.next,

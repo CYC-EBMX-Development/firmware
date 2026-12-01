@@ -386,7 +386,7 @@ void main() {
           ),
         ),
       );
-      final filename = find.widgetWithText(TextFormField, '固件文件名');
+      final filename = find.widgetWithText(TextFormField, '发布文件名');
       final date = find.widgetWithText(TextFormField, '版本日期（YYYYMMDD）');
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
