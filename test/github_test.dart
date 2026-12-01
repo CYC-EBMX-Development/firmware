@@ -197,7 +197,6 @@ void main() {
                   onSave: (token) async {
                     if (token == _classic) throw const FirmwareProblem('替换失败');
                     submitted = token;
-                    return 'new-user';
                   },
                   onRetry: () async =>
                       fail('Verified token does not need retry'),
@@ -253,9 +252,10 @@ void main() {
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(submitted, _fine);
-    expect(find.text('已授权：new-user'), findsOneWidget);
-    expect(tester.widget<TextField>(input).controller?.text, isEmpty);
+    expect(find.byType(GitHubTokenDialog), findsNothing);
 
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
     final clear = find.text('清除本机 Token');
     await tester.ensureVisible(clear);
     await tester.tap(clear);
@@ -274,7 +274,7 @@ void main() {
     tester.view.physicalSize = const Size(340, 420);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    final verification = Completer<String>();
+    var verification = Completer<void>();
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData.dark(),
@@ -336,7 +336,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('请输入 GitHub Token。').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.tap(find.text('关闭'));
+    verification = Completer<void>();
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(title, findsOneWidget);
+    verification.complete();
     await tester.pumpAndSettle();
     expect(title, findsNothing);
   });

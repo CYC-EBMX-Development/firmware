@@ -252,7 +252,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         onSave: (token) async {
           final identity = await _auth.verifyAndSave(token);
           if (mounted) setState(() => _useIdentity(identity));
-          return identity.login;
         },
         onRetry: () async {
           final token = await _tokens.read();
@@ -261,7 +260,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           }
           final identity = await _auth.verify(token);
           if (mounted) setState(() => _useIdentity(identity));
-          return identity.login;
         },
         onClear: () async {
           await _tokens.clear();
@@ -614,7 +612,22 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 8,
           children: [
-            Text('设备固件', style: theme.textTheme.headlineSmall),
+            Row(
+              spacing: 8,
+              children: [
+                Expanded(
+                  child: Text('设备固件', style: theme.textTheme.headlineSmall),
+                ),
+                if (snapshot != null)
+                  OutlinedButton.icon(
+                    onPressed: _canEdit(snapshot)
+                        ? () => _chooseBinary(EditKind.addDevice)
+                        : null,
+                    icon: const Icon(Icons.add),
+                    label: const Text('新增设备'),
+                  ),
+              ],
+            ),
             Wrap(
               spacing: 8,
               runSpacing: 6,
@@ -629,14 +642,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                   icon: const Icon(Icons.sync),
                   label: const Text('同步分支'),
                 ),
-                if (snapshot != null)
-                  OutlinedButton.icon(
-                    onPressed: _canEdit(snapshot)
-                        ? () => _chooseBinary(EditKind.addDevice)
-                        : null,
-                    icon: const Icon(Icons.add),
-                    label: const Text('新增设备'),
-                  ),
               ],
             ),
             Wrap(
@@ -950,8 +955,8 @@ class GitHubTokenDialog extends StatefulWidget {
 
   final bool hasSavedToken;
   final String? login;
-  final Future<String> Function(String) onSave;
-  final Future<String> Function() onRetry;
+  final Future<void> Function(String) onSave;
+  final Future<void> Function() onRetry;
   final Future<void> Function() onClear;
 
   @override
@@ -986,13 +991,11 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
       _revealInput();
       return;
     }
-    await _run(() async {
-      final login = await widget.onSave(_token.text);
-      if (!mounted) return;
-      _login = login;
-      _hasSavedToken = true;
-      _token.clear();
-    }, forInput: true);
+    await _run(
+      () => widget.onSave(_token.text),
+      forInput: true,
+      closeOnSuccess: true,
+    );
     if (mounted && _inputProblem != null) _revealInput();
   }
 
@@ -1004,14 +1007,12 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
     });
   }
 
-  Future<void> _retry() => _run(() async {
-    final login = await widget.onRetry();
-    if (mounted) _login = login;
-  });
+  Future<void> _retry() => _run(widget.onRetry, closeOnSuccess: true);
 
   Future<void> _run(
     Future<void> Function() action, {
     bool forInput = false,
+    bool closeOnSuccess = false,
   }) async {
     if (_busy) return;
     setState(() {
@@ -1038,6 +1039,7 @@ class _TokenDialogState extends State<GitHubTokenDialog> {
         });
       }
     }
+    if (mounted && closeOnSuccess && problem == null) Navigator.pop(context);
   }
 
   Future<void> _clear() async {
