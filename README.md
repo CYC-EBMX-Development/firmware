@@ -65,6 +65,8 @@ fvm flutter build windows --release
 
 macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 `build/windows/x64/runner/Release/`。如果直接分发 Windows 构建产物，不能只复制 EXE；应保留整个 Release 目录，并确保目标机具有 x64 MSVC 运行库。如果升级后因旧的构建缓存报错，先运行 `fvm flutter clean` 和 `fvm flutter pub get`，再重新构建。
 
+只想在本机运行 Windows Release 版时，可双击 [`run_windows.bat`](run_windows.bat)，或在项目根目录执行 `.\run_windows.bat`。脚本优先使用 FVM，构建成功后直接打开应用，不生成安装包。
+
 Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支。Windows CI 在 `windows-2022` 上读取同一份 `.fvmrc`，执行分析、测试和 Release 构建。
 
 ### Windows 安装包
