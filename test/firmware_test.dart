@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:firmware_tool/firmware.dart';
+import 'package:firmware_tool/local_firmware.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   const document = '''
@@ -30,6 +33,69 @@ void main() {
     expect(versionFromFilename('M3-260714-260715.bin'), isNull);
     expect(versionFromFilename('M3-126071401.bin'), isNull);
   });
+
+  test(
+    'renames the selected file on disk without changing the bytes',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('firmware-rename-');
+      addTearDown(() => temp.delete(recursive: true));
+      final source = await File(p.join(temp.path, 'original.bin'))
+          .writeAsString('firmware');
+      final renamed = await withLocalFirmwareName(source, 'renamed.bin', (
+        file,
+      ) async {
+        expect(await file.readAsString(), 'firmware');
+        return file;
+      });
+      expect(await source.exists(), isFalse);
+      expect(renamed.path, p.join(temp.path, 'renamed.bin'));
+      await withLocalFirmwareName(renamed, 'Renamed.bin', (_) async {});
+      expect(
+        await temp.list().map((entry) => p.basename(entry.path)).toList(),
+        ['Renamed.bin'],
+      );
+    },
+    skip: !Platform.isWindows && !Platform.isMacOS,
+  );
+
+  test(
+    'preserves existing files and restores the original name if saving fails',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('firmware-rename-');
+      addTearDown(() => temp.delete(recursive: true));
+      final source = await File(p.join(temp.path, 'original.bin'))
+          .writeAsString('firmware');
+      final existing = await File(p.join(temp.path, 'existing.bin'))
+          .writeAsString('other');
+      await expectLater(
+        withLocalFirmwareName<void>(
+          source,
+          'existing.bin',
+          (_) async => fail('Saving a collision'),
+        ),
+        throwsA(
+          isA<FirmwareProblem>().having(
+            (error) => error.message,
+            'message',
+            contains('不会覆盖'),
+          ),
+        ),
+      );
+      expect(await existing.readAsString(), 'other');
+      const problem = FirmwareProblem('保存失败');
+      await expectLater(
+        withLocalFirmwareName<void>(
+          source,
+          'renamed.bin',
+          (_) async => throw problem,
+        ),
+        throwsA(same(problem)),
+      );
+      expect(await source.readAsString(), 'firmware');
+      expect(await File(p.join(temp.path, 'renamed.bin')).exists(), isFalse);
+    },
+    skip: !Platform.isWindows && !Platform.isMacOS,
+  );
 
   final binary = Uint8List.fromList([0, 1, 2, 255]);
   FirmwareChange change(EditKind kind, EntryKey target, String version) => (

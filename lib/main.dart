@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'desktop_ui.dart';
 import 'firmware.dart';
 import 'github.dart';
+import 'local_firmware.dart';
 import 'update_ui.dart';
 import 'updates.dart';
 import 'workspace.dart';
@@ -372,13 +373,15 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       ],
     );
     if (picked == null || !mounted) return;
-    validateBinaryName(picked.name);
+    if (!picked.name.toLowerCase().endsWith('.bin')) {
+      throw const FirmwareProblem('请选择 .bin 固件文件。');
+    }
     final length = await picked.length();
     if (length == 0 || length > maxBinaryBytes) {
       throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
     }
     if (!mounted) return;
-    final version = await showDialog<String>(
+    final selection = await showDialog<FirmwareVersionSelection>(
       context: context,
       builder: (_) => FirmwareVersionDialog(
         version: expected?.version ?? '',
@@ -388,15 +391,21 @@ class _FirmwareHomeState extends State<FirmwareHome> {
             : null,
       ),
     );
-    if (version == null || !mounted) return;
-    _snapshot = await _workspace.saveFirmware(
-      target: selected,
-      kind: expected?.kind ?? kind,
-      version: version,
-      filename: picked.name,
-      binary: await picked.readAsBytes(),
-      baseRevision: snapshot.revision,
-      expected: expected,
+    if (selection == null || !mounted) return;
+    final filename = selection.filename;
+    if (filename == null) throw const FirmwareProblem('缺少发布文件名，请重新选择固件。');
+    _snapshot = await withLocalFirmwareName(
+      File(picked.path),
+      filename,
+      (source) async => _workspace.saveFirmware(
+        target: selected,
+        kind: expected?.kind ?? kind,
+        version: selection.version,
+        filename: filename,
+        binary: await source.readAsBytes(),
+        baseRevision: snapshot.revision,
+        expected: expected,
+      ),
     );
   }, target: target);
 
@@ -404,7 +413,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     final snapshot = _snapshot!;
     final expected = snapshot.changes[target];
     final current = snapshot.manifest.entry(target)?.version;
-    final version = await showDialog<String>(
+    final selection = await showDialog<FirmwareVersionSelection>(
       context: context,
       builder: (_) => FirmwareVersionDialog(
         version: expected?.version ?? current!,
@@ -412,10 +421,10 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         allowUnchangedDate: expected?.binaryId == null,
       ),
     );
-    if (version == null || !mounted) return;
+    if (selection == null || !mounted) return;
     _snapshot = await _workspace.saveDate(
       target: target,
-      version: version,
+      version: selection.version,
       baseRevision: snapshot.revision,
       expected: expected,
     );
@@ -1451,6 +1460,8 @@ class _NewTargetDialogState extends State<_NewTargetDialog> {
   );
 }
 
+typedef FirmwareVersionSelection = ({String version, String? filename});
+
 class FirmwareVersionDialog extends StatefulWidget {
   const FirmwareVersionDialog({
     super.key,
@@ -1469,80 +1480,109 @@ class FirmwareVersionDialog extends StatefulWidget {
 }
 
 class _VersionDialogState extends State<FirmwareVersionDialog> {
-  late final _detected = widget.filename == null
+  late final _filename = widget.filename == null
       ? null
-      : versionFromFilename(widget.filename!);
+      : TextEditingController(text: widget.filename);
   late final _controller = TextEditingController(
-    text: widget.version.isEmpty ? _detected : widget.version,
+    text: widget.version.isNotEmpty
+        ? widget.version
+        : versionFromFilename(widget.filename ?? ''),
   );
   final _form = GlobalKey<FormState>();
 
   @override
   void dispose() {
+    _filename?.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   void _save() {
     if (_form.currentState!.validate()) {
-      Navigator.pop(context, _controller.text);
+      Navigator.pop(context, (
+        version: _controller.text,
+        filename: _filename?.text,
+      ));
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.filename == null ? '修改日期' : '确认固件和日期'),
-    scrollable: true,
-    content: Form(
-      key: _form,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.filename case final filename?) ...[
-            Text(filename),
-            if (_detected == null)
-              const Text('未从文件名识别到唯一日期，请检查或填写。')
-            else if (widget.version.isNotEmpty && widget.version != _detected)
-              TextButton(
-                onPressed: () => _controller.text = _detected,
-                child: Text('使用识别日期 $_detected'),
-              )
-            else
-              Text('已从文件名识别日期：$_detected'),
-          ],
-          TextFormField(
-            controller: _controller,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: '版本日期（YYYYMMDD）'),
-            inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(8),
+  Widget build(BuildContext context) {
+    final filename = _filename;
+    final detected = versionFromFilename(filename?.text ?? '');
+    return AlertDialog(
+      title: Text(filename == null ? '修改日期' : '确认固件和日期'),
+      scrollable: true,
+      content: Form(
+        key: _form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (filename != null) ...[
+              TextFormField(
+                controller: filename,
+                decoration: const InputDecoration(
+                  labelText: '固件文件名',
+                  helperText: '保存时会在原目录重命名；请保留 .bin 后缀。',
+                  helperMaxLines: 2,
+                  errorMaxLines: 5,
+                ),
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {}),
+                validator: (input) {
+                  try {
+                    validateBinaryName(input ?? '');
+                    return null;
+                  } on FirmwareProblem catch (error) {
+                    return error.message;
+                  }
+                },
+              ),
+              if (detected == null)
+                const Text('未从文件名识别到唯一日期，请检查或填写。')
+              else if (_controller.text != detected)
+                TextButton(
+                  onPressed: () => setState(() => _controller.text = detected),
+                  child: Text('使用识别日期 $detected'),
+                )
+              else
+                Text('已从文件名识别日期：$detected'),
             ],
-            validator: (input) {
-              final value = input ?? '';
-              if (!validVersion(value)) return '请输入有效的版本日期';
-              final previous = widget.productionVersion;
-              if (previous != null &&
-                  (value.compareTo(previous) < 0 ||
-                      (value == previous && !widget.allowUnchangedDate))) {
-                return 'main 的版本日期必须晚于 $previous。';
-              }
-              return null;
-            },
-            onFieldSubmitted: (_) => _save(),
-          ),
-        ],
+            TextFormField(
+              controller: _controller,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: '版本日期（YYYYMMDD）'),
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(8),
+              ],
+              onChanged: filename == null ? null : (_) => setState(() {}),
+              validator: (input) {
+                final value = input ?? '';
+                if (!validVersion(value)) return '请输入有效的版本日期';
+                final previous = widget.productionVersion;
+                if (previous != null &&
+                    (value.compareTo(previous) < 0 ||
+                        (value == previous && !widget.allowUnchangedDate))) {
+                  return 'main 的版本日期必须晚于 $previous。';
+                }
+                return null;
+              },
+              onFieldSubmitted: (_) => _save(),
+            ),
+          ],
+        ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(onPressed: _save, child: const Text('保存')),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('保存')),
+      ],
+    );
+  }
 }
 
 class _PreviewDialog extends StatefulWidget {

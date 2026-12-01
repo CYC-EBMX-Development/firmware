@@ -14,13 +14,13 @@ void main() {
   testWidgets(
     'a production date that is too early stays in the form for correction',
     (tester) async {
-      String? saved;
+      FirmwareVersionSelection? saved;
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
               onPressed: () async {
-                saved = await showDialog<String>(
+                saved = await showDialog<FirmwareVersionSelection>(
                   context: context,
                   builder: (_) => const FirmwareVersionDialog(
                     version: '20261126',
@@ -44,7 +44,7 @@ void main() {
       await tester.enterText(field, '20261127');
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(saved, '20261127');
+      expect(saved, (version: '20261127', filename: null));
     },
   );
 
@@ -365,15 +365,15 @@ void main() {
   );
 
   testWidgets(
-    'firmware dates are prefilled but can be overridden; Escape cancels',
+    'upload can rename the firmware without silently changing the version date',
     (tester) async {
-      String? selected;
+      FirmwareVersionSelection? selected;
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
               onPressed: () async {
-                selected = await showDialog<String>(
+                selected = await showDialog<FirmwareVersionSelection>(
                   context: context,
                   builder: (_) => const FirmwareVersionDialog(
                     filename: 'sample-261127.bin',
@@ -386,21 +386,34 @@ void main() {
           ),
         ),
       );
-      final input = find.byType(TextFormField);
+      final filename = find.widgetWithText(TextFormField, '固件文件名');
+      final date = find.widgetWithText(TextFormField, '版本日期（YYYYMMDD）');
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       expect(find.text('20261127'), findsOneWidget);
+      expect(find.text('sample-261127.bin'), findsOneWidget);
       expect(FocusManager.instance.primaryFocus?.hasFocus, isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(input, findsNothing);
+      expect(filename, findsNothing);
       expect(selected, isNull);
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      await tester.enterText(input, '20261129');
+      await tester.enterText(filename, '../renamed.bin');
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(selected, '20261129');
+      expect(find.textContaining('文件名不兼容'), findsOneWidget);
+      expect(selected, isNull);
+      await tester.enterText(filename, 'renamed-261128.bin');
+      await tester.pumpAndSettle();
+      expect(find.text('20261127'), findsOneWidget);
+      await tester.tap(find.text('使用识别日期 20261128'));
+      await tester.pumpAndSettle();
+      expect(find.text('20261128'), findsOneWidget);
+      await tester.enterText(date, '20261129');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(selected, (version: '20261129', filename: 'renamed-261128.bin'));
     },
   );
 }
