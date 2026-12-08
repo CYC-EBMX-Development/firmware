@@ -159,6 +159,9 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   late final _updates = GitHubUpdates(
     _client,
     Directory(p.join(Directory.systemTemp.path, updateDirectoryName)),
+    platform: Platform.isMacOS
+        ? UpdatePlatform.macosArm64
+        : UpdatePlatform.windowsX64,
   );
 
   FirmwareWorkspace get _workspace =>
@@ -530,7 +533,9 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   @override
   Widget build(BuildContext context) {
-    if (!Platform.isWindows || !kReleaseMode) return _buildHome();
+    if (!kReleaseMode || !(Platform.isWindows || Platform.isMacOS)) {
+      return _buildHome();
+    }
     return FirmwareUpdates(
       token: _updateToken,
       busy: _busy,
@@ -557,6 +562,11 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     } on PlatformException catch (error) {
       if (error.code == 'invalid_installer') {
         throw const InvalidUpdateInstaller();
+      }
+      if (error.code == 'untrusted_installer') {
+        throw const InvalidUpdateInstaller(
+          '无法确认安装包的 Developer ID 签名、公证或发布团队。请联系发布者。',
+        );
       }
       rethrow;
     } finally {

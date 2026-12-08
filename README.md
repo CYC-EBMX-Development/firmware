@@ -17,13 +17,14 @@ Flutter 桌面应用，支持 Apple Silicon（macOS 14.0 及以上）的 Mac 和
 
 ## 更新应用
 
-macOS 暂不提供应用内更新。请用有仓库读取权限的 GitHub 账号打开 [Releases](https://github.com/CYC-EBMX-Development/firmware/releases)，下载 `FirmwareTool-<版本>-macos-arm64.dmg`。先退出旧版，打开 DMG，把应用拖入「应用程序」并选择「替换」，再从 Finder 启动。首次从开发签名版切换到正式版时，如果无法读取旧 Token，请在「Token 管理」重新验证并保存；不需要删除应用数据目录。
+Windows x64 和 macOS Apple Silicon 正式版默认在启动后后台检查应用更新；可在侧栏关闭「自动检查更新」，也可随时点「检查更新」。将鼠标悬停在状态标签上可查看详情。检查使用本机已保存的 GitHub Token；未授权时不会自动弹窗，保存有效 Token 后会补查。
 
-Windows x64 正式版默认在启动后后台检查应用更新；可在侧栏关闭「自动检查更新」，也可随时点「检查更新」。将鼠标悬停在状态标签上可查看详情。检查使用本机已保存的 GitHub Token；未授权时不会自动弹窗，保存有效 Token 后会补查。
+发现新版后，先显示版本号、安装包大小和 GitHub Release 的「更新内容」。点「下载更新」才开始下载，可查看进度或取消。通过 SHA-256 校验后再询问是否「退出并安装」；选「稍后」可从侧栏继续本次运行中已经下载的更新。应用不会打断编辑、同步或发布，也不会静默安装。
 
-发现新版后，先显示版本号、安装包大小和 GitHub Release 的「更新内容」。点「下载更新」才开始下载，可查看进度或取消。通过 SHA-256 校验后再询问是否「退出并安装」；选「稍后」可从侧栏继续本次运行中已经下载的更新。应用不会打断编辑、同步或发布，也不会静默安装。安装向导沿用原有安装目录，并保留本机设置、Token 和未发布改动。
+- **macOS：** 确认后，应用再次校验 DMG，并检查 Developer ID 签名、公证和发布团队。系统接手打开 DMG 后应用退出。把新版拖入「应用程序」并选择「替换」，再从 Finder 启动。验证或交接失败时，应用不会退出。
+- **Windows：** 确认后，应用退出并启动安装向导；向导沿用原有安装目录。内部试用包可能未签名并触发 SmartScreen；SHA-256 只确认完整性，不证明发布者身份。
 
-旧版没有更新入口时，需要用浏览器登录有仓库读取权限的 GitHub 账号，从 Releases 手动下载并覆盖安装一次。更新失败时也可用此方法。内部试用包可能未签名并触发 SmartScreen；SHA-256 校验只确认完整性，不能证明发布者身份。对包的来源有疑问时，请取消安装并联系发布者。
+旧版没有更新入口或应用内更新失败时，请用有仓库读取权限的 GitHub 账号从 [Releases](https://github.com/CYC-EBMX-Development/firmware/releases) 手动下载安装。覆盖安装不会清除本机设置、Token 和未发布改动。首次从开发签名版切换到 macOS 正式版时，如果无法读取旧 Token，请在「Token 管理」重新验证并保存，不需要删除应用数据目录。
 
 ## 创建 GitHub Token
 
@@ -94,7 +95,7 @@ export MACOS_SIGNING_SHA1='YOUR_DEVELOPER_ID_SHA1'
 
 发布前，在另一台 Apple Silicon Mac（至少覆盖声明的 macOS 14.0）从实际下载渠道下载，拖入「应用程序」并从 Finder 启动。接收者不用装 Flutter 或完整 Xcode，但仍需安装 Git 2.31+，并确认 Finder 启动的应用能找到 Git（终端能找到不代表 Finder 也能找到）。同时验证旧版覆盖安装后能访问设置、Token 和未发布改动。
 
-正式分发时，把 macOS DMG 和同版本 Windows x64 EXE 上传到同一个私有 `tool-vX.Y.Z` Release，再发布。只有有仓库读取权限的账号才能下载。**只发 Mac 内部试用时，走公司内部下载渠道，不要发布缺少 Windows EXE 的正式 `tool-v*` Release**；旧版 Windows 会选中最高版本并报告安装包缺失。
+正式分发时，把 macOS DMG 和同版本 Windows x64 EXE 上传到同一个私有 `tool-vX.Y.Z` Release，确认两者的资产 API 都提供有效的 `sha256` 摘要后再发布。保持 Mac 发布包使用同一个 Apple Developer Team；更换同团队的证书无需更改更新流程。只有有仓库读取权限的账号才能下载。**单平台内部试用请走公司内部下载渠道**；两平台客户端都会选中最高正式版本，缺少对应安装包时会报告错误。
 
 ### Windows 安装包
 
@@ -110,20 +111,20 @@ export MACOS_SIGNING_SHA1='YOUR_DEVELOPER_ID_SHA1'
 
 在 Windows 10 或 11 x64 上双击安装包，无需管理员权限，也不用安装 Flutter、Visual Studio 或额外的 MSVC 运行库。安装后从开始菜单打开 **CYC Firmware Tool**；覆盖安装或从「设置 → 应用」卸载都不会清除应用数据和已保存的凭据。用于同步和发布的 Git 2.31+ 仍需单独安装并加入 `PATH`。安装包未签名，Windows SmartScreen 可能提示未知发布者；请仅使用可信渠道取得的内部安装包。
 
-### 发布 Windows 应用更新
+### 发布应用更新
 
 1. 在 `tool` 分支将 `pubspec.yaml` 中的三段版本号升为比已发布版本更高的值，如 `1.1.0`。只改变 `+` 后的构建号不会被当成更新；已发布的三段版本不要用于重新发行不同内容。
-2. 打包并用旧版执行一次覆盖安装测试。内部试用可用未签名包，正式推广前请使用公司的 Authenticode 签名；签名后再上传。
-3. 在现有私有仓库的 **Releases → Draft a new release** 中创建 `tool-v1.1.0` 标签，指向实际打包的提交。将 `FirmwareTool-1.1.0-windows-x64-Setup.exe` 作为资产上传；如果该版本也面向 Mac，同时上传 `FirmwareTool-1.1.0-macos-arm64.dmg`。不要把安装包提交到 Git，也不要标为 Pre-release。
+2. 打包并用旧版执行一次覆盖安装测试。macOS 使用公司 Developer ID 签名并公证；Windows 内部试用可以不签名，正式推广前请用公司的 Authenticode 签名。还没有更新入口的旧 macOS 版，第一次需要手动覆盖安装。
+3. 在现有私有仓库的 **Releases → Draft a new release** 中创建 `tool-v1.1.0` 标签，指向实际打包的提交。将 `FirmwareTool-1.1.0-windows-x64-Setup.exe` 和 `FirmwareTool-1.1.0-macos-arm64.dmg` 同时上传。不要把安装包提交到 Git，也不要标为 Pre-release。
 4. 在 Release 描述中写「新增 / 修复 / 注意事项」；应用会将这段内容以文本形式展示，例如：
 
    ```text
    新增：支持侧栏手动检查更新。
    修复：切换分支后正确显示同步状态。
-   注意事项：安装开始前会关闭应用。
+   注意事项：macOS 打开磁盘映像后会退出应用，请将新版拖入「应用程序」。
    ```
 
-5. 确认对应的 Windows 附件已上传完成、GitHub [Release 资产 API](https://docs.github.com/rest/releases/assets#get-a-release-asset) 返回的 `digest` 是该包的 `sha256`（可与 `Get-FileHash -Algorithm SHA256 <安装包路径>` 核对），再正式发布。用已授权的旧版确认能看到说明、下载成功，并且安装后显示新版本。
+5. 确认两个安装包都已上传完成，GitHub [Release 资产 API](https://docs.github.com/rest/releases/assets#get-a-release-asset) 返回的 `digest` 与包的 SHA-256 一致（Windows 用 `Get-FileHash -Algorithm SHA256 <安装包路径>`，macOS 用 `shasum -a 256 <安装包路径>`），再正式发布。用两平台已有更新入口的旧版确认能看到说明、完成下载和安装，并显示新版本。
 
 ## 同步或发布失败
 

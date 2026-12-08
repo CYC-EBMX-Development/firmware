@@ -16,6 +16,17 @@ final _versionPattern = RegExp(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$');
 final _digestPattern = RegExp(r'^sha256:([0-9a-f]{64})$');
 final _nextPage = RegExp(r';\s*rel="next"(?:[,;]|$)');
 
+enum UpdatePlatform {
+  windowsX64('windows-x64-Setup.exe'),
+  macosArm64('macos-arm64.dmg');
+
+  const UpdatePlatform(this._suffix);
+
+  final String _suffix;
+
+  String filename(AppVersion version) => 'FirmwareTool-$version-$_suffix';
+}
+
 class AppVersion implements Comparable<AppVersion> {
   const AppVersion._(this.major, this.minor, this.patch);
 
@@ -54,6 +65,7 @@ class UpdateRelease {
     this.assetId,
     this.size,
     this.sha256Hex,
+    this.filename,
   );
 
   final AppVersion version;
@@ -62,7 +74,7 @@ class UpdateRelease {
   final int size;
   final String sha256Hex;
 
-  String get filename => 'FirmwareTool-$version-windows-x64-Setup.exe';
+  final String filename;
   Uri get page => Uri.https(
     'github.com',
     '/$repositoryOwner/$repositoryName/releases/tag/tool-v$version',
@@ -77,8 +89,9 @@ class DownloadedUpdate {
 }
 
 class InvalidUpdateInstaller extends FirmwareProblem {
-  const InvalidUpdateInstaller()
-    : super('安装包已不存在或校验失败。请重新下载，或在 GitHub 手动下载安装。');
+  const InvalidUpdateInstaller([
+    super.message = '安装包已不存在或校验失败。请重新下载，或在 GitHub 手动下载安装。',
+  ]);
 }
 
 class UpdateCancelled implements Exception {
@@ -104,10 +117,11 @@ class UpdateCancellation {
 }
 
 class GitHubUpdates {
-  const GitHubUpdates(this.client, this.directory);
+  const GitHubUpdates(this.client, this.directory, {required this.platform});
 
   final http.Client client;
   final Directory directory;
+  final UpdatePlatform platform;
 
   Future<void> discard(DownloadedUpdate update) =>
       update.file.parent.delete(recursive: true);
@@ -181,7 +195,7 @@ class GitHubUpdates {
     final version = latest;
     if (version == null) return (published: false, update: null);
     if (version.compareTo(current) <= 0) return (published: true, update: null);
-    final filename = 'FirmwareTool-$version-windows-x64-Setup.exe';
+    final filename = platform.filename(version);
     final assets = release!['assets'];
     if (assets is List) {
       final matches = assets.where(
@@ -207,6 +221,7 @@ class GitHubUpdates {
                 id,
                 size,
                 sha256Hex,
+                filename,
               ),
             );
           }

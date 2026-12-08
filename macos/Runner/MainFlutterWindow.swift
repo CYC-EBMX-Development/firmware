@@ -15,6 +15,7 @@ class MainFlutterWindow: NSWindow {
     }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    UpdateHandoff.register(with: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

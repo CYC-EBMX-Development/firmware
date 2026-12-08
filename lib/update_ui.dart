@@ -386,11 +386,15 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
         context: context,
         builder: (context) => AlertDialog(
           title: Text('版本 ${ready.release.version} 已下载'),
-          content: const Text(
-            '安装包已通过 SHA-256 校验。继续后，应用将关闭并打开安装向导。'
-            '\n\n内部试用安装包可能未签名，Windows SmartScreen 可能提示未知发布者。'
-            '如对来源有疑问，请取消并联系发布者。',
-          ),
+          content: Text(switch (widget.service.platform) {
+            UpdatePlatform.macosArm64 =>
+              '安装包已通过 SHA-256 校验。签名和公证通过后，应用将打开磁盘映像并退出。'
+                  '\n\n请把新版拖入「应用程序」，选择「替换」，再从 Finder 打开。',
+            UpdatePlatform.windowsX64 =>
+              '安装包已通过 SHA-256 校验。继续后，应用将关闭并打开安装向导。'
+                  '\n\n内部试用安装包可能未签名，Windows SmartScreen 可能提示未知发布者。'
+                  '如对来源有疑问，请取消并联系发布者。',
+          }),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),

@@ -26,6 +26,7 @@ Map<String, Object?> _release(
   bool draft = false,
   bool prerelease = false,
   String? digest,
+  bool macos = false,
 }) => {
   'tag_name': tag ?? 'tool-v$version',
   'draft': draft,
@@ -39,6 +40,14 @@ Map<String, Object?> _release(
       'digest': 'sha256:${digest ?? _digest}',
       'state': 'uploaded',
     },
+    if (macos)
+      {
+        'id': 43,
+        'name': 'FirmwareTool-$version-macos-arm64.dmg',
+        'size': _bytes.length,
+        'digest': 'sha256:$_digest',
+        'state': 'uploaded',
+      },
   ],
 };
 
@@ -89,6 +98,7 @@ void main() {
             : _json([_release('1.10.0')]);
       }),
       directory,
+      platform: UpdatePlatform.windowsX64,
     );
     final result = await updates.check(_token, current);
     expect(pages, ['1', '2']);
@@ -105,7 +115,11 @@ void main() {
 
   test('distinguishes no release, authorization failure and a broken newer release', () async {
     var response = _json([_release('2.0.0', draft: true)]);
-    final updates = GitHubUpdates(MockClient((_) async => response), directory);
+    final updates = GitHubUpdates(
+      MockClient((_) async => response),
+      directory,
+      platform: UpdatePlatform.windowsX64,
+    );
     expect(await updates.check(_token, current), (
       published: false,
       update: null,
@@ -152,6 +166,7 @@ void main() {
         );
       }),
       directory,
+      platform: UpdatePlatform.windowsX64,
     );
     final release = (await updates.check(_token, current)).update!;
     final downloaded = await updates.download(
@@ -164,6 +179,40 @@ void main() {
     expect(downloaded.file.path, endsWith(release.filename));
     expect(await downloaded.file.readAsBytes(), _bytes);
   });
+
+  test(
+    'macOS requires its own arm64 DMG on the highest stable release',
+    () async {
+      var releases = [_release('1.1.0', macos: true), _release('1.2.0')];
+      final updates = GitHubUpdates(
+        MockClient((request) async {
+          if (request.url.path.endsWith('/assets/43')) {
+            return http.Response.bytes(_bytes, 200);
+          }
+          return _json(releases);
+        }),
+        directory,
+        platform: UpdatePlatform.macosArm64,
+      );
+      await expectLater(
+        updates.check(_token, current),
+        throwsA(_problem('新版 1.2.0 的安装包缺失')),
+      );
+      releases = [_release('1.2.0', macos: true)];
+      final release = (await updates.check(_token, current)).update!;
+      final update = await updates.download(
+        _token,
+        release,
+        cancellation: UpdateCancellation(),
+        onProgress: (_) {},
+      );
+      expect(
+        update.file.uri.pathSegments.last,
+        'FirmwareTool-1.2.0-macos-arm64.dmg',
+      );
+      expect(await update.file.readAsBytes(), _bytes);
+    },
+  );
 
   test('leaves no executable after an untrusted redirect, invalid bytes or cancellation', () async {
     var asset = http.Response(
@@ -179,6 +228,7 @@ void main() {
             : _json([_release('1.1.0')]);
       }),
       directory,
+      platform: UpdatePlatform.windowsX64,
     );
     final release = (await updates.check(_token, current)).update!;
     Future<DownloadedUpdate> download([UpdateCancellation? cancellation]) =>
@@ -204,98 +254,109 @@ void main() {
     expect(await directory.list().toList(), isEmpty);
   });
 
-  testWidgets(
-    'automatic offer waits for idle, shows notes, and requires both install decisions',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      PackageInfo.setMockInitialValues(
-        appName: 'CYC 固件管理',
-        packageName: 'firmware_tool',
-        version: '1.0.0',
-        buildNumber: '123',
-        buildSignature: '',
-      );
-      final updates = _WidgetUpdates(
-        MockClient(
-          (request) async => request.url.path.endsWith('/assets/42')
-              ? http.Response.bytes(_bytes, 200)
-              : _json([_release('1.1.0')]),
-        ),
-        directory,
-      );
-      await tester.runAsync(() => updates.prepare(current));
-      final busy = ValueNotifier(true);
-      addTearDown(busy.dispose);
-      var installs = 0;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: ValueListenableBuilder(
-            valueListenable: busy,
-            builder: (_, busy, _) => FirmwareUpdates(
-              token: _token,
-              busy: busy,
-              service: updates,
-              install: (_) async => installs++,
-              builder: (sidebar, progress, drawerChanged) =>
-                  FirmwareDesktopScaffold(
-                    onManageToken: null,
-                    updates: sidebar,
-                    onDrawerChanged: drawerChanged,
-                    body: progress ?? const SizedBox.shrink(),
-                  ),
+  for (final platform in UpdatePlatform.values) {
+    testWidgets(
+      '${platform.name}: offer waits for idle, shows notes, and requires both install decisions',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        PackageInfo.setMockInitialValues(
+          appName: 'CYC 固件管理',
+          packageName: 'firmware_tool',
+          version: '1.0.0',
+          buildNumber: '123',
+          buildSignature: '',
+        );
+        final updates = _WidgetUpdates(
+          MockClient(
+            (request) async => request.url.path.contains('/assets/')
+                ? http.Response.bytes(_bytes, 200)
+                : _json([_release('1.1.0', macos: true)]),
+          ),
+          directory,
+          platform: platform,
+        );
+        await tester.runAsync(() => updates.prepare(current));
+        final busy = ValueNotifier(true);
+        addTearDown(busy.dispose);
+        var installs = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ValueListenableBuilder(
+              valueListenable: busy,
+              builder: (_, busy, _) => FirmwareUpdates(
+                token: _token,
+                busy: busy,
+                service: updates,
+                install: (_) async => installs++,
+                builder: (sidebar, progress, drawerChanged) =>
+                    FirmwareDesktopScaffold(
+                      onManageToken: null,
+                      updates: sidebar,
+                      onDrawerChanged: drawerChanged,
+                      body: progress ?? const SizedBox.shrink(),
+                    ),
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(updates.checks, 1);
-      expect(find.text('更新内容'), findsNothing);
-      unawaited(
-        showDialog<void>(
-          context: tester.element(find.byType(FirmwareDesktopScaffold)),
-          builder: (context) => AlertDialog(
-            title: const Text('正在编辑固件'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('结束编辑'),
-              ),
-            ],
+        );
+        await tester.pumpAndSettle();
+        expect(updates.checks, 1);
+        expect(find.text('更新内容'), findsNothing);
+        unawaited(
+          showDialog<void>(
+            context: tester.element(find.byType(FirmwareDesktopScaffold)),
+            builder: (context) => AlertDialog(
+              title: const Text('正在编辑固件'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('结束编辑'),
+                ),
+              ],
+            ),
           ),
-        ),
-      );
-      busy.value = false;
-      await tester.pumpAndSettle();
-      expect(find.text('更新内容'), findsNothing);
-      await tester.tap(find.text('结束编辑'));
-      await tester.pumpAndSettle();
-      expect(find.text('发现新版本 1.1.0'), findsOneWidget);
-      expect(find.text(_notes), findsOneWidget);
-      expect(updates.downloads, 0);
-      await tester.tap(find.text('下载更新'));
-      await tester.pumpAndSettle();
-      expect(updates.downloads, 1);
-      expect(find.text('退出并安装'), findsNothing);
-      expect(find.text('取消下载'), findsOneWidget);
-      busy.value = true;
-      updates.finishDownload();
-      await tester.pumpAndSettle();
-      expect(find.text('退出并安装'), findsNothing);
-      busy.value = false;
-      await tester.pumpAndSettle();
-      expect(find.text('退出并安装'), findsOneWidget);
-      await tester.tap(find.text('稍后'));
-      await tester.pumpAndSettle();
-      expect(installs, 0);
-      await tester.ensureVisible(find.text('安装已下载的更新'));
-      await tester.tap(find.text('安装已下载的更新'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('退出并安装'));
-      await tester.pumpAndSettle();
-      expect(installs, 1);
-      expect(updates.downloads, 1);
-    },
-  );
+        );
+        busy.value = false;
+        await tester.pumpAndSettle();
+        expect(find.text('更新内容'), findsNothing);
+        await tester.tap(find.text('结束编辑'));
+        await tester.pumpAndSettle();
+        expect(find.text('发现新版本 1.1.0'), findsOneWidget);
+        expect(find.text(_notes), findsOneWidget);
+        expect(updates.downloads, 0);
+        await tester.tap(find.text('下载更新'));
+        await tester.pumpAndSettle();
+        expect(updates.downloads, 1);
+        expect(find.text('退出并安装'), findsNothing);
+        expect(find.text('取消下载'), findsOneWidget);
+        busy.value = true;
+        updates.finishDownload();
+        await tester.pumpAndSettle();
+        expect(find.text('退出并安装'), findsNothing);
+        busy.value = false;
+        await tester.pumpAndSettle();
+        expect(find.text('退出并安装'), findsOneWidget);
+        expect(
+          find.textContaining('磁盘映像'),
+          platform == UpdatePlatform.macosArm64 ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining('SmartScreen'),
+          platform == UpdatePlatform.windowsX64 ? findsOneWidget : findsNothing,
+        );
+        await tester.tap(find.text('稍后'));
+        await tester.pumpAndSettle();
+        expect(installs, 0);
+        await tester.ensureVisible(find.text('安装已下载的更新'));
+        await tester.tap(find.text('安装已下载的更新'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('退出并安装'));
+        await tester.pumpAndSettle();
+        expect(installs, 1);
+        expect(updates.downloads, 1);
+      },
+    );
+  }
 
   testWidgets(
     'disabling startup checks persists but manual check stays available',
@@ -315,6 +376,7 @@ void main() {
           return _json([]);
         }),
         directory,
+        platform: UpdatePlatform.windowsX64,
       );
       Widget home(String? token) => MaterialApp(
         home: FirmwareUpdates(
@@ -365,7 +427,7 @@ void main() {
 }
 
 class _WidgetUpdates extends GitHubUpdates {
-  _WidgetUpdates(super.client, super.directory);
+  _WidgetUpdates(super.client, super.directory, {required super.platform});
 
   int checks = 0;
   int downloads = 0;
