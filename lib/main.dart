@@ -112,6 +112,7 @@ class _FirmwareToolState extends State<FirmwareTool> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'CYC 固件管理',
+    debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
     themeMode: _mode,

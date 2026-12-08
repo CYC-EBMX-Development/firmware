@@ -11,6 +11,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  testWidgets('the app does not show the Flutter debug banner', (tester) async {
+    await tester.pumpWidget(const FirmwareTool());
+    expect(find.byType(CheckedModeBanner), findsNothing);
+  });
+
   testWidgets(
     'a production date that is too early stays in the form for correction',
     (tester) async {

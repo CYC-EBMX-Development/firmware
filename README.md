@@ -1,6 +1,6 @@
 # CYC 固件管理工具
 
-Flutter 桌面应用，支持 macOS 14.0 及以上版本和 Windows。应用只管理 `CYC-EBMX-Development/firmware` 的 `test`（测试）和 `main`（生产）分支。两个分支分别克隆到系统应用数据目录，不操作开发者的 `tool` 工作区。
+Flutter 桌面应用，支持 Apple Silicon（macOS 14.0 及以上）的 Mac 和 Windows。应用只管理 `CYC-EBMX-Development/firmware` 的 `test`（测试）和 `main`（生产）分支。两个分支分别克隆到系统应用数据目录，不操作开发者的 `tool` 工作区。
 
 ## 开始使用
 
@@ -17,7 +17,9 @@ Flutter 桌面应用，支持 macOS 14.0 及以上版本和 Windows。应用只�
 
 ## 更新应用
 
-Windows x64 正式版默认在启动后后台检查应用更新；可在侧栏关闭「自动检查更新」，也可随时点「检查更新」。将鼠标悬停在状态标签上可查看详情。检查使用本机已保存的 GitHub Token；未授权时不会自动弹窗，保存有效 Token 后会补查。macOS 暂不提供应用内更新。
+macOS 暂不提供应用内更新。请用有仓库读取权限的 GitHub 账号打开 [Releases](https://github.com/CYC-EBMX-Development/firmware/releases)，下载 `FirmwareTool-<版本>-macos-arm64.dmg`。先退出旧版，打开 DMG，把应用拖入「应用程序」并选择「替换」，再从 Finder 启动。首次从开发签名版切换到正式版时，如果无法读取旧 Token，请在「Token 管理」重新验证并保存；不需要删除应用数据目录。
+
+Windows x64 正式版默认在启动后后台检查应用更新；可在侧栏关闭「自动检查更新」，也可随时点「检查更新」。将鼠标悬停在状态标签上可查看详情。检查使用本机已保存的 GitHub Token；未授权时不会自动弹窗，保存有效 Token 后会补查。
 
 发现新版后，先显示版本号、安装包大小和 GitHub Release 的「更新内容」。点「下载更新」才开始下载，可查看进度或取消。通过 SHA-256 校验后再询问是否「退出并安装」；选「稍后」可从侧栏继续本次运行中已经下载的更新。应用不会打断编辑、同步或发布，也不会静默安装。安装向导沿用原有安装目录，并保留本机设置、Token 和未发布改动。
 
@@ -69,6 +71,31 @@ macOS 产物位于 `build/macos/Build/Products/Release/`，Windows 产物位于 
 
 Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支。Windows CI 在 `windows-2022` 上读取同一份 `.fvmrc`，执行分析、测试和 Release 构建。
 
+### macOS 安装包
+
+在 Apple Silicon 打包机上使用原生终端和完整 Xcode。脚本优先使用 FVM，首次先运行 `fvm install`；未安装 FVM 时，把与 [`.fvmrc`](.fvmrc) 一致的 Flutter 加入 `PATH`。钥匙串须有有效的 **Developer ID Application** 证书及对应私钥；`Apple Development`、ad-hoc 签名不能外发。通过以下命令找到该身份的 40 位 SHA-1 指纹，并创建公证 profile。`notarytool` 会提示输入 Apple 账户的 App 专用密码，不要把密码写入命令、脚本或仓库。
+
+```shell
+security find-identity -v -p codesigning
+xcrun notarytool store-credentials firmware-tool-notary \
+  --apple-id 'YOUR_APPLE_ID' --team-id 'YOUR_TEAM_ID'
+```
+
+公证凭据只需配置一次。在项目根目录用 [`build_macos.sh`](build_macos.sh) 打包：
+
+```shell
+export MACOS_SIGNING_SHA1='YOUR_DEVELOPER_ID_SHA1'
+./build_macos.sh
+```
+
+证书指纹只是身份标识，不是私钥。可将 `export` 加入本机的 `~/.zshrc`，方便在新终端复用；换证书时更新该值即可。若使用其他公证 profile，可设置 `MACOS_NOTARY_PROFILE`，默认是 `firmware-tool-notary`。私钥和公证密码仍留在钥匙串，不要写进脚本或环境变量。
+
+脚本构建 Flutter arm64 Release、签名、创建 DMG 并提交 Apple 公证。通过公证票据和 Gatekeeper 验证后，输出 `build/macos/installer/FirmwareTool-<版本>-macos-arm64.dmg`，不自动上传。默认不覆盖已有同版本安装包；本地重打包可运行 `./build_macos.sh --overwrite`，只有新包通过全部检查后才替换旧包，失败会保留旧包。已正式发布的版本应升版本号，不要替换同版本的发布资产。公证被拒时，用脚本输出的提交 ID 查看详情：`xcrun notarytool log <提交ID> --keychain-profile firmware-tool-notary`。参见 [Apple 分发打包指南](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)。
+
+发布前，在另一台 Apple Silicon Mac（至少覆盖声明的 macOS 14.0）从实际下载渠道下载，拖入「应用程序」并从 Finder 启动。接收者不用装 Flutter 或完整 Xcode，但仍需安装 Git 2.31+，并确认 Finder 启动的应用能找到 Git（终端能找到不代表 Finder 也能找到）。同时验证旧版覆盖安装后能访问设置、Token 和未发布改动。
+
+正式分发时，把 macOS DMG 和同版本 Windows x64 EXE 上传到同一个私有 `tool-vX.Y.Z` Release，再发布。只有有仓库读取权限的账号才能下载。**只发 Mac 内部试用时，走公司内部下载渠道，不要发布缺少 Windows EXE 的正式 `tool-v*` Release**；旧版 Windows 会选中最高版本并报告安装包缺失。
+
 ### Windows 安装包
 
 在 Windows x64 开发机上，除上述 Visual Studio C++ 工具链外，还需安装 [Inno Setup 6.7 或更新版本](https://jrsoftware.org/isdl.php)。组织内部使用也请参阅 Inno Setup 的[商业许可说明](https://jrsoftware.org/inno-setup/purchase)。如果 Inno Setup 不在默认安装位置，请把 `ISCC.exe` 所在目录加入 `PATH`。
@@ -87,7 +114,7 @@ Git 集成测试使用临时本地仓库，不需要 Token 或访问真实分支
 
 1. 在 `tool` 分支将 `pubspec.yaml` 中的三段版本号升为比已发布版本更高的值，如 `1.1.0`。只改变 `+` 后的构建号不会被当成更新；已发布的三段版本不要用于重新发行不同内容。
 2. 打包并用旧版执行一次覆盖安装测试。内部试用可用未签名包，正式推广前请使用公司的 Authenticode 签名；签名后再上传。
-3. 在现有私有仓库的 **Releases → Draft a new release** 中创建 `tool-v1.1.0` 标签，指向实际打包的提交。将 `FirmwareTool-1.1.0-windows-x64-Setup.exe` 作为资产上传，不提交到 Git，也不要标为 Pre-release。
+3. 在现有私有仓库的 **Releases → Draft a new release** 中创建 `tool-v1.1.0` 标签，指向实际打包的提交。将 `FirmwareTool-1.1.0-windows-x64-Setup.exe` 作为资产上传；如果该版本也面向 Mac，同时上传 `FirmwareTool-1.1.0-macos-arm64.dmg`。不要把安装包提交到 Git，也不要标为 Pre-release。
 4. 在 Release 描述中写「新增 / 修复 / 注意事项」；应用会将这段内容以文本形式展示，例如：
 
    ```text
