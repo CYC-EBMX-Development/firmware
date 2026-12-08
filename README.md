@@ -1,6 +1,6 @@
 # CYC 固件管理工具
 
-Flutter 桌面应用，只支持 macOS 12+ 和 Windows。应用只管理 `CYC-EBMX-Development/firmware` 的 `test`（测试）和 `main`（生产）分支。两个分支分别克隆到系统应用数据目录，不操作开发者的 `tool` 工作区。
+Flutter 桌面应用，支持 macOS 14.0 及以上版本和 Windows。应用只管理 `CYC-EBMX-Development/firmware` 的 `test`（测试）和 `main`（生产）分支。两个分支分别克隆到系统应用数据目录，不操作开发者的 `tool` 工作区。
 
 ## 开始使用
 
@@ -44,7 +44,7 @@ Windows x64 正式版默认在启动后后台检查应用更新；可在侧栏�
 
 ## 本地开发和打包
 
-本地开发推荐使用 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode 和 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。使用 FVM 时，在项目根目录运行：
+本地开发推荐使用 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode，插件由 Swift Package Manager 管理，无需安装 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。使用 FVM 时，在项目根目录运行：
 
 ```shell
 fvm install

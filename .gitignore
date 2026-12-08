@@ -10,3 +10,4 @@ code/server/fwserver
 build/
 coverage/
 *.iml
+.vscode/
