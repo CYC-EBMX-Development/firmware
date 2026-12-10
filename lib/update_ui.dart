@@ -14,6 +14,7 @@ class FirmwareUpdates extends StatefulWidget {
     super.key,
     required this.token,
     required this.busy,
+    required this.checksEnabled,
     required this.service,
     required this.install,
     required this.builder,
@@ -21,6 +22,7 @@ class FirmwareUpdates extends StatefulWidget {
 
   final String? token;
   final bool busy;
+  final bool checksEnabled;
   final GitHubUpdates service;
   final Future<void> Function(DownloadedUpdate) install;
   final Widget Function(
@@ -58,7 +60,7 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
   void initState() {
     super.initState();
     _loadPreference();
-    _prune();
+    if (widget.checksEnabled) _prune();
   }
 
   @override
@@ -154,7 +156,8 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
       _scheduled = false;
       if (!mounted) return;
       final token = widget.token;
-      if (!_saving &&
+      if (widget.checksEnabled &&
+          !_saving &&
           _automatic &&
           !_checking &&
           token != null &&
@@ -171,6 +174,16 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
   }
 
   Future<void> _check({required bool manual}) async {
+    if (!widget.checksEnabled) {
+      if (manual) {
+        _report(
+          '当前是开发版本，不会检查更新。请使用正式版（Release）检查更新。',
+          label: '开发版',
+          manual: true,
+        );
+      }
+      return;
+    }
     final token = widget.token;
     if (token == null) {
       if (manual) {
@@ -521,7 +534,9 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
                       },
               ),
             Tooltip(
-              message: '应用启动时自动检查更新',
+              message: widget.checksEnabled
+                  ? '应用启动时自动检查更新'
+                  : '开发版本不会自动检查更新',
               child: SwitchListTile(
                 shape: shape,
                 contentPadding: padding,
@@ -532,7 +547,7 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
                   style: theme.textTheme.bodyMedium,
                 ),
                 value: _automatic,
-                onChanged: _saving ? null : _setAutomatic,
+                onChanged: _saving || !widget.checksEnabled ? null : _setAutomatic,
               ),
             ),
           ],

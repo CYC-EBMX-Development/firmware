@@ -286,6 +286,7 @@ void main() {
               builder: (_, busy, _) => FirmwareUpdates(
                 token: _token,
                 busy: busy,
+                checksEnabled: true,
                 service: updates,
                 install: (_) async => installs++,
                 builder: (sidebar, progress, drawerChanged) =>
@@ -382,6 +383,7 @@ void main() {
         home: FirmwareUpdates(
           token: token,
           busy: false,
+          checksEnabled: true,
           service: updates,
           install: (_) async => fail('No installer should be launched'),
           builder: (sidebar, _, drawerChanged) => FirmwareDesktopScaffold(
@@ -422,6 +424,62 @@ void main() {
       final badge = find.text('未发布');
       expect(tester.getCenter(badge).dy, tester.getCenter(checkLabel).dy);
       expect(find.byTooltip('尚未发布正式的工具版本。'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'development builds show update controls but only report on a manual check',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'updates.checkOnStartup': true});
+      var requests = 0;
+      final updates = GitHubUpdates(
+        MockClient((_) async {
+          requests++;
+          return _json([]);
+        }),
+        directory,
+        platform: UpdatePlatform.macosArm64,
+      );
+      Widget home(String? token) => MaterialApp(
+        home: FirmwareUpdates(
+          token: token,
+          busy: false,
+          checksEnabled: false,
+          service: updates,
+          install: (_) async => fail('No installer should be launched'),
+          builder: (sidebar, _, drawerChanged) => FirmwareDesktopScaffold(
+            onManageToken: null,
+            updates: sidebar,
+            onDrawerChanged: drawerChanged,
+            body: const SizedBox.shrink(),
+          ),
+        ),
+      );
+
+      final toggle = find.widgetWithText(SwitchListTile, '自动检查更新');
+      final check = find.text('检查更新');
+      for (final token in [_token, null]) {
+        await tester.pumpWidget(home(token));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(requests, 0);
+        expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+        await tester.ensureVisible(check);
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('当前是开发版本，不会检查更新。请使用正式版（Release）检查更新。'),
+          ),
+          findsOneWidget,
+        );
+        expect(requests, 0);
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+      }
+      final preferences = await SharedPreferences.getInstance();
+      expect(preferences.getBool('updates.checkOnStartup'), isTrue);
     },
   );
 }

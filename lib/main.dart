@@ -603,12 +603,13 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   @override
   Widget build(BuildContext context) {
-    if (!kReleaseMode || !(Platform.isWindows || Platform.isMacOS)) {
+    if (!(Platform.isWindows || Platform.isMacOS)) {
       return _buildHome();
     }
     return FirmwareUpdates(
       token: _updateToken,
       busy: _busy,
+      checksEnabled: kReleaseMode,
       service: _updates,
       install: _installUpdate,
       builder: (updates, progress, drawerChanged) => _buildHome(
