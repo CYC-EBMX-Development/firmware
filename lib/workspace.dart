@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
 
 import 'firmware.dart';
@@ -337,11 +338,17 @@ class FirmwareWorkspace {
     }
   }
 
-  Future<void> _replaceFile(File target, List<int> bytes) async {
+  Future<void> _replaceFile(File target, List<int> bytes) =>
+      _writeStaged(target, (file) => file.writeAsBytes(bytes, flush: true));
+
+  Future<void> _writeStaged(
+    File target,
+    Future<void> Function(File) write,
+  ) async {
     final temp = await target.parent.createTemp('writing-');
     try {
       final file = File(p.join(temp.path, 'data'));
-      await file.writeAsBytes(bytes, flush: true);
+      await write(file);
       await file.rename(target.path);
     } finally {
       await temp.delete(recursive: true);
@@ -616,10 +623,15 @@ class FirmwareWorkspace {
     FirmwareBinary binary,
     File destination,
   ) => _locked(() async {
-    if (reviewed.branch != branch || !reviewed.binaries.contains(binary)) {
-      throw const ReviewRequired();
-    }
+    _reviewedPaths(reviewed, [binary]);
     await _verifyClone();
+    await _replaceFile(
+      await _downloadTarget(destination),
+      await _blob(reviewed.publishedRevision, 'cyc/${binary.filename}'),
+    );
+  });
+
+  Future<File> _downloadTarget(File destination) async {
     final path = p.normalize(destination.absolute.path);
     final parent = await Directory(p.dirname(path)).resolveSymbolicLinks();
     final workspaceRoot = await root.resolveSymbolicLinks();
@@ -630,21 +642,77 @@ class FirmwareWorkspace {
         p.isWithin(comparable(workspaceRoot), comparable(resolved))) {
       throw const FirmwareProblem('不能将固件下载到应用工作区。请选择其他保存位置。');
     }
-    await _replaceFile(
-      File(resolved),
-      await _blob(reviewed.publishedRevision, 'cyc/${binary.filename}'),
-    );
+    return File(resolved);
+  }
+
+  Future<void> downloadZip(
+    WorkspaceSnapshot reviewed,
+    List<FirmwareBinary> binaries,
+    File destination,
+  ) => _locked(() async {
+    final paths = _reviewedPaths(reviewed, binaries);
+    final byName = <String, String>{};
+    for (final binary in binaries) {
+      final name = binary.filename;
+      if (name.length > 255 ||
+          RegExp(r'[<>:"/\\|?*\x00-\x1f]').hasMatch(name) ||
+          RegExp(
+            r'^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *\.',
+            caseSensitive: false,
+          ).hasMatch(name)) {
+        throw FirmwareProblem('无法导出 ZIP：文件名「$name」与 Windows 解压不兼容。');
+      }
+      final previous = byName.putIfAbsent(name.toLowerCase(), () => name);
+      if (previous != name) {
+        throw FirmwareProblem('无法导出 ZIP：「$previous」和「$name」解压时会发生文件名冲突。');
+      }
+    }
+    await _verifyClone();
+    await _writeStaged(await _downloadTarget(destination), (file) async {
+      final output = OutputFileStream(file.path);
+      final zip = ZipEncoder();
+      try {
+        zip.startEncode(output);
+        for (final path in paths) {
+          final bytes = await _blob(reviewed.publishedRevision, path);
+          zip.add(ArchiveFile.bytes(p.basename(path), bytes)
+            ..compression = CompressionType.none);
+        }
+        zip.endEncode();
+      } finally {
+        await output.close();
+      }
+    });
   });
+
+  Set<String> _reviewedPaths(
+    WorkspaceSnapshot reviewed,
+    List<FirmwareBinary> binaries,
+  ) {
+    final available = reviewed.binaries.toSet();
+    final paths = {for (final binary in binaries) 'cyc/${binary.filename}'};
+    if (reviewed.branch != branch ||
+        paths.isEmpty ||
+        paths.length != binaries.length ||
+        !binaries.every(available.contains)) {
+      throw const ReviewRequired('所选固件无效，请重新选择。');
+    }
+    return paths;
+  }
 
   Future<WorkspaceSnapshot> deleteBinary(
     WorkspaceSnapshot reviewed,
     FirmwareBinary binary,
+  ) => deleteBinaries(reviewed, [binary]);
+
+  Future<WorkspaceSnapshot> deleteBinaries(
+    WorkspaceSnapshot reviewed,
+    List<FirmwareBinary> binaries,
   ) => _locked(() async {
     const changed = ReviewRequired('分支已更新，请检查后重新确认删除。');
-    if (reviewed.branch != branch ||
-        reviewed.status != WorkspaceStatus.current ||
-        reviewed.pendingPush != null ||
-        !reviewed.binaries.contains(binary)) {
+    final paths = _reviewedPaths(reviewed, binaries);
+    if (reviewed.status != WorkspaceStatus.current ||
+        reviewed.pendingPush != null) {
       throw changed;
     }
     final snapshot = await _sync();
@@ -653,22 +721,26 @@ class FirmwareWorkspace {
         snapshot.revision != reviewed.revision) {
       throw changed;
     }
-    final current = snapshot.binaries
-        .where((file) => file.filename == binary.filename)
-        .firstOrNull;
-    if (current == null || current.objectId != binary.objectId) throw changed;
-    if (current.deletionBlock case final problem?) {
-      throw FirmwareProblem(problem);
+    final current = {for (final file in snapshot.binaries) file.filename: file};
+    for (final binary in binaries) {
+      final file = current[binary.filename];
+      if (file == null || file.objectId != binary.objectId) throw changed;
+      if (file.deletionBlock case final problem?) {
+        throw FirmwareProblem('${file.filename}：$problem');
+      }
     }
 
-    final path = 'cyc/${current.filename}';
     final revision = snapshot.revision;
     final temp = await root.createTemp('index-');
     final index = p.join(temp.path, 'index');
     final String commit;
     try {
       await _git(['read-tree', revision], index: index);
-      await _git(['update-index', '--force-remove', '--', path], index: index);
+      await _git(
+        ['update-index', '--force-remove', '-z', '--stdin'],
+        index: index,
+        input: utf8.encode('${paths.join('\u0000')}\u0000'),
+      );
       final diff = await _git([
         'diff-index',
         '--cached',
@@ -678,13 +750,22 @@ class FirmwareWorkspace {
         revision,
         '--',
       ], index: index);
-      if (!_equal(diff, utf8.encode('D\u0000$path\u0000'))) {
+      final records = utf8.decode(diff).split('\u0000');
+      if (records.length != paths.length * 2 + 1 ||
+          records.last.isNotEmpty ||
+          {
+            for (var i = 0; i < records.length - 1; i += 2)
+              if (records[i] == 'D' && paths.contains(records[i + 1]))
+                records[i + 1],
+          }.length != paths.length) {
         throw const FirmwareProblem('删除提交包含非预期的文件变动，已停止操作。');
       }
       commit = await _commitTree(
         index,
         revision,
-        'chore(firmware): 删除 ${jsonEncode(current.filename)}',
+        binaries.length == 1
+            ? 'chore(firmware): 删除 ${jsonEncode(binaries.single.filename)}'
+            : 'chore(firmware): 批量删除 ${binaries.length} 个固件',
       );
     } finally {
       await temp.delete(recursive: true);

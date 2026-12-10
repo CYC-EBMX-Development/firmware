@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:firmware_tool/firmware.dart';
 import 'package:firmware_tool/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -145,6 +146,16 @@ void main() {
         expect(await output.readAsBytes(), sample);
         await test.downloadBinary(snapshot, current, output);
         expect(await output.readAsBytes(), [1, 2, 3]);
+        final zip = File(p.join(temp.path, 'download.zip'));
+        await test.downloadZip(snapshot, [archive, current], zip);
+        final contents = ZipDecoder().decodeBytes(await zip.readAsBytes());
+        expect(
+          {for (final file in contents) file.name: file.content},
+          {
+            'archived.BIN': sample,
+            'sample.bin': [1, 2, 3],
+          },
+        );
         await expectLater(
           test.downloadBinary(
             snapshot,
@@ -188,6 +199,46 @@ void main() {
     expect(
       await remoteGit(['rev-parse', 'test^:cyc/archived.BIN']),
       archive.objectId,
+    );
+  });
+
+  test('batch deletion validates every file and commits exactly the approved paths once', () async {
+    await publishHistory();
+    await File(p.join(writer.path, 'cyc', 'old-extra.bin'))
+        .writeAsBytes(sample);
+    await git(writer, ['add', 'cyc/old-extra.bin']);
+    await git(writer, ['commit', '-m', 'Add another historical file']);
+    await git(writer, ['push', remote.path, 'main', 'HEAD:test']);
+    final before = await remoteGit(['rev-parse', 'test']);
+    final test = workspace(FirmwareBranch.test);
+    final reviewed = await test.sync();
+    final [archive, extra, active] = reviewed.binaries;
+    await expectLater(
+      test.deleteBinaries(reviewed, [archive, active]),
+      throwsA(isA<FirmwareProblem>()),
+    );
+    expect(await remoteGit(['rev-parse', 'test']), before);
+    await remoteGit(['config', 'receive.maxInputSize', '1']);
+    await expectLater(
+      test.deleteBinaries(reviewed, [extra, archive]),
+      throwsA(isA<FirmwareProblem>()),
+    );
+    expect(await remoteGit(['rev-parse', 'test']), before);
+    expect((await test.cached())?.revision, before);
+    await remoteGit(['config', '--unset', 'receive.maxInputSize']);
+    final result = await test.deleteBinaries(reviewed, [extra, archive]);
+    expect(result.binaries.map((file) => file.filename), [active.filename]);
+    expect(await remoteGit(['rev-parse', 'main']), before);
+    expect(await remoteGit(['rev-parse', 'test^']), before);
+    expect(
+      (await remoteGit([
+        'diff-tree',
+        '--no-commit-id',
+        '--name-status',
+        '-r',
+        'test',
+      ])).split('\n').toSet(),
+      {'D\tcyc/archived.BIN', 'D\tcyc/old-extra.bin'},
     );
   });
 

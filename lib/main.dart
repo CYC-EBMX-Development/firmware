@@ -368,26 +368,52 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _notify(NoticeKind.success, '已保存 ${p.basename(destination.path)}。');
   });
 
-  Future<void> _deleteBinary(WorkspaceSnapshot snapshot, FirmwareBinary file) =>
+  Future<void> _downloadZip(
+    WorkspaceSnapshot snapshot,
+    List<FirmwareBinary> files,
+  ) => _run(() async {
+    final destination = await getSaveLocation(
+      suggestedName: 'firmware-${snapshot.branch.name}-selected.zip',
+      acceptedTypeGroups: [
+        const XTypeGroup(label: 'ZIP', extensions: ['zip'], uniformTypeIdentifiers: ['public.zip-archive']),
+      ],
+      confirmButtonText: '保存',
+    );
+    if (destination == null || !mounted) return;
+    await _workspace.downloadZip(snapshot, files, File(destination.path));
+    _notify(NoticeKind.success, '已保存 ${p.basename(destination.path)}（${files.length} 个固件）。');
+  });
+
+  Future<void> _deleteBinaries(
+    WorkspaceSnapshot snapshot,
+    List<FirmwareBinary> files,
+  ) =>
       _run(() async {
-        if ((_inventoryDeletionBlock(snapshot) ?? file.deletionBlock)
-            case final problem?) {
+        if (_inventoryDeletionBlock(snapshot) case final problem?) {
           throw FirmwareProblem(problem);
         }
-        if (!await confirmFirmwareDeletion(context, snapshot.branch, file) ||
+        for (final file in files) {
+          if (file.deletionBlock case final problem?) {
+            throw FirmwareProblem('${file.filename}：$problem');
+          }
+        }
+        if (!await confirmFirmwareBatchDeletion(context, snapshot.branch, files) ||
             !mounted) {
           return;
         }
+        final description = files.length == 1
+            ? files.single.filename
+            : '${files.length} 个固件';
         setState(() {
-          _deletingFilename = file.filename;
+          _deletingFilename = description;
           _syncProblem = null;
         });
         try {
-          _snapshot = await _workspace.deleteBinary(snapshot, file);
+          _snapshot = await _workspace.deleteBinaries(snapshot, files);
           _synced = true;
           _notify(
             NoticeKind.success,
-            '已从 ${snapshot.branch.label} 删除 ${file.filename}。',
+            '已从 ${snapshot.branch.label} 删除 $description。',
           );
           if (mounted) _inventoryTitle.requestFocus();
         } on AuthorizationRequired {
@@ -700,6 +726,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     final deletionBlock = _inventoryDeletionBlock(snapshot);
     final available = !_busy && !_installingUpdate;
     return FirmwareInventory(
+      key: ValueKey((snapshot.branch, snapshot.revision, snapshot.publishedRevision)),
       files: snapshot.binaries,
       search: _inventorySearch,
       filter: _inventoryFilter,
@@ -707,7 +734,11 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       deletionBlock: deletionBlock,
       onDownload: available ? (file) => _downloadBinary(snapshot, file) : null,
       onDelete: available && deletionBlock == null
-          ? (file) => _deleteBinary(snapshot, file)
+          ? (file) => _deleteBinaries(snapshot, [file])
+          : null,
+      onDownloadZip: available ? (files) => _downloadZip(snapshot, files) : null,
+      onDeleteBatch: available && deletionBlock == null
+          ? (files) => _deleteBinaries(snapshot, files)
           : null,
     );
   }

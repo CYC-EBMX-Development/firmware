@@ -22,7 +22,10 @@ void main() {
   const active = FirmwareBinary(
     filename: 'current.bin',
     objectId: 'active',
-    references: [(device: 'Controller', variant: 'Normal')],
+    references: [
+      (device: 'Controller', variant: 'Normal'),
+      (device: 'Controller', variant: 'Pro'),
+    ],
     reservedByDraft: false,
     ambiguousReference: false,
   );
@@ -40,6 +43,7 @@ void main() {
     var branch = FirmwareBranch.test;
     FirmwareUsage? filter;
     FirmwareBinary? downloaded;
+    List<FirmwareBinary>? exported;
     await tester.pumpWidget(
       MaterialApp(
         home: StatefulBuilder(
@@ -56,6 +60,7 @@ void main() {
                 if (page == FirmwarePage.inventory)
                   Expanded(
                     child: FirmwareInventory(
+                      key: ValueKey(branch),
                       files: branch == FirmwareBranch.test
                           ? [active, archived]
                           : [archived],
@@ -65,6 +70,8 @@ void main() {
                           setState(() => filter = value),
                       onDownload: (file) => downloaded = file,
                       onDelete: (_) {},
+                      onDownloadZip: (files) => exported = files,
+                      onDeleteBatch: branch == FirmwareBranch.test ? (_) {} : null,
                       deletionBlock: branch == FirmwareBranch.main
                           ? '本地快照可下载，同步成功后才能删除固件。'
                           : null,
@@ -78,10 +85,53 @@ void main() {
     );
     await tester.tap(find.widgetWithText(ListTile, '固件库'));
     await tester.pumpAndSettle();
-    expect(find.text('Controller / Normal'), findsOneWidget);
+    expect(find.text('引用 / 限制'), findsNothing);
+    expect(find.text('无清单引用'), findsNothing);
+    final inUseLabel = find.descendant(
+      of: find.byType(ListView),
+      matching: find.text('在用'),
+    );
+    final statusX = tester.getTopLeft(find.text('状态')).dx;
+    final statusBottom = tester.getRect(inUseLabel).bottom;
+    for (final reference in ['Controller / Normal', 'Controller / Pro']) {
+      final bounds = tester.getRect(find.text(reference));
+      expect(bounds.left, statusX);
+      expect(bounds.top, greaterThan(statusBottom));
+    }
     expect(find.text('清单引用，不可删除'), findsNothing);
     expect(find.text('删除'), findsOneWidget);
     expect(find.text('显示 2 / 2 个固件'), findsOneWidget);
+    final selectAll = find.byTooltip('全选当前搜索与筛选结果');
+    final batchDownload = find.widgetWithText(OutlinedButton, '批量下载 ZIP');
+    final batchDelete = find.widgetWithText(TextButton, '批量删除');
+    final header = find.text('文件名');
+    final headerPosition = tester.getTopLeft(header);
+    final filePosition = tester.getTopLeft(find.text(archived.filename));
+    final singleLineHeight = tester.getSize(find.text('多选')).height;
+    expect(selectAll, findsNothing);
+    await tester.tap(find.text('多选'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('退出多选')).height, singleLineHeight);
+    expect(tester.getTopLeft(header), headerPosition);
+    expect(tester.widget<OutlinedButton>(batchDownload).onPressed, isNull);
+    await tester.tap(selectAll);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2 / 2 个'), findsOneWidget);
+    expect(tester.getTopLeft(find.text(archived.filename)), filePosition);
+    expect(tester.widget<TextButton>(batchDelete).onPressed, isNull);
+    await tester.tap(batchDownload);
+    expect(exported, [active, archived]);
+    await tester.tap(find.widgetWithText(ChoiceChip, '未使用'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 / 1 个'), findsOneWidget);
+    expect(tester.widget<TextButton>(batchDelete).onPressed, isNotNull);
+    await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 / 2 个'), findsOneWidget);
+    await tester.tap(find.text('退出多选'));
+    await tester.pumpAndSettle();
+    expect(selectAll, findsNothing);
+    expect(tester.getTopLeft(header), headerPosition);
     final clearSearch = find.byTooltip('清空搜索');
     expect(clearSearch, findsNothing);
     await tester.tap(find.widgetWithText(ChoiceChip, '在用'));
@@ -93,6 +143,7 @@ void main() {
     await tester.enterText(find.byType(TextField), 'ARCH');
     await tester.pumpAndSettle();
     expect(find.text('current.bin'), findsNothing);
+    expect(find.textContaining('Controller /'), findsNothing);
     expect(find.text(archived.filename), findsOneWidget);
     expect(find.text('显示 1 / 2 个固件'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'missing');
@@ -111,11 +162,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(active.filename), findsOneWidget);
     expect(find.text('显示 2 / 2 个固件'), findsOneWidget);
+    await tester.tap(find.text('多选'));
+    await tester.pumpAndSettle();
+    await tester.tap(selectAll);
     await tester.tap(find.text('main · 生产'));
     await tester.pumpAndSettle();
     expect(find.text(active.filename), findsNothing);
     expect(find.text('本地快照可下载，同步成功后才能删除固件。'), findsOneWidget);
     expect(find.text('删除'), findsNothing);
+    expect(selectAll, findsNothing);
+    expect(find.text('多选'), findsOneWidget);
     await tester.tap(find.text('下载'));
     expect(downloaded, archived);
     expect(tester.takeException(), isNull);
@@ -158,6 +214,8 @@ void main() {
               onFilterChanged: (_) {},
               onDownload: (_) {},
               onDelete: (_) {},
+              onDownloadZip: (_) {},
+              onDeleteBatch: (_) {},
             ),
           ),
         ),
@@ -169,8 +227,7 @@ void main() {
       );
       final countBounds = tester.getRect(find.text('显示 3 / 3 个固件'));
       expect(searchBounds.right, lessThan(filterBounds.left));
-      expect(filterBounds.right, lessThan(countBounds.left));
-      expect(countBounds.center.dy, closeTo(searchBounds.center.dy, 1));
+      expect(countBounds.top, greaterThan(filterBounds.bottom));
       expect(
         tester.getSize(find.text(draft.filename)).height,
         greaterThan(tester.getSize(find.text(archived.filename)).height),
