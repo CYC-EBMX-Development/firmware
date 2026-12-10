@@ -1,5 +1,6 @@
 import 'package:firmware_tool/desktop_ui.dart';
 import 'package:firmware_tool/firmware.dart';
+import 'package:firmware_tool/firmware_inventory_ui.dart';
 import 'package:firmware_tool/main.dart';
 import 'package:firmware_tool/workspace.dart';
 import 'package:flutter/services.dart';
@@ -11,8 +12,233 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('the app does not show the Flutter debug banner', (tester) async {
+  const archived = FirmwareBinary(
+    filename: 'archived.BIN',
+    objectId: 'archive',
+    references: [],
+    reservedByDraft: false,
+    ambiguousReference: false,
+  );
+  const active = FirmwareBinary(
+    filename: 'current.bin',
+    objectId: 'active',
+    references: [(device: 'Controller', variant: 'Normal')],
+    reservedByDraft: false,
+    ambiguousReference: false,
+  );
+
+  testWidgets('firmware management keeps branch context and filters files', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final search = TextEditingController();
+    addTearDown(search.dispose);
+    var page = FirmwarePage.devices;
+    var branch = FirmwareBranch.test;
+    FirmwareUsage? filter;
+    FirmwareBinary? downloaded;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => FirmwareDesktopScaffold(
+            onManageToken: null,
+            page: page,
+            onPageChanged: (value) => setState(() => page = value),
+            body: Column(
+              children: [
+                FirmwareBranchSelector(
+                  branch: branch,
+                  onChanged: (value) => setState(() => branch = value),
+                ),
+                if (page == FirmwarePage.inventory)
+                  Expanded(
+                    child: FirmwareInventory(
+                      files: branch == FirmwareBranch.test
+                          ? [active, archived]
+                          : [archived],
+                      search: search,
+                      filter: filter,
+                      onFilterChanged: (value) =>
+                          setState(() => filter = value),
+                      onDownload: (file) => downloaded = file,
+                      onDelete: (_) {},
+                      deletionBlock: branch == FirmwareBranch.main
+                          ? '本地快照可下载，同步成功后才能删除固件。'
+                          : null,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.widgetWithText(ListTile, '固件库'));
+    await tester.pumpAndSettle();
+    expect(find.text('Controller / Normal'), findsOneWidget);
+    expect(find.text('清单引用，不可删除'), findsNothing);
+    expect(find.text('删除'), findsOneWidget);
+    expect(find.text('显示 2 / 2 个固件'), findsOneWidget);
+    final clearSearch = find.byTooltip('清空搜索');
+    expect(clearSearch, findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, '在用'));
+    await tester.pumpAndSettle();
+    expect(find.text(active.filename), findsOneWidget);
+    expect(find.text('下载'), findsOneWidget);
+    expect(find.text('删除'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, '未使用'));
+    await tester.enterText(find.byType(TextField), 'ARCH');
+    await tester.pumpAndSettle();
+    expect(find.text('current.bin'), findsNothing);
+    expect(find.text(archived.filename), findsOneWidget);
+    expect(find.text('显示 1 / 2 个固件'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'missing');
+    await tester.pumpAndSettle();
+    expect(find.text('没有符合当前条件的文件。'), findsOneWidget);
+    expect(find.text('显示 0 / 2 个固件'), findsOneWidget);
+    await tester.tap(clearSearch);
+    await tester.pumpAndSettle();
+    expect(search.text, isEmpty);
+    expect(clearSearch, findsNothing);
+    expect(find.text(archived.filename), findsOneWidget);
+    expect(find.text(active.filename), findsNothing);
+    await tester.enterText(find.byType(TextField), 'missing');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清除筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text(active.filename), findsOneWidget);
+    expect(find.text('显示 2 / 2 个固件'), findsOneWidget);
+    await tester.tap(find.text('main · 生产'));
+    await tester.pumpAndSettle();
+    expect(find.text(active.filename), findsNothing);
+    expect(find.text('本地快照可下载，同步成功后才能删除固件。'), findsOneWidget);
+    expect(find.text('删除'), findsNothing);
+    await tester.tap(find.text('下载'));
+    expect(downloaded, archived);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'desktop inventory keeps filename and actions readable in dark mode',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final search = TextEditingController();
+      addTearDown(search.dispose);
+      const draft = FirmwareBinary(
+        filename:
+            'controller-regional-production-configuration-'
+            'motor-calibration-revision-20261201-factory-build.bin',
+        objectId: 'draft',
+        references: [],
+        reservedByDraft: true,
+        ambiguousReference: false,
+      );
+      const uncertain = FirmwareBinary(
+        filename: 'uncertain.bin',
+        objectId: 'uncertain',
+        references: [],
+        reservedByDraft: false,
+        ambiguousReference: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: FirmwareDesktopScaffold(
+            onManageToken: null,
+            body: FirmwareInventory(
+              files: const [draft, archived, uncertain],
+              search: search,
+              filter: null,
+              onFilterChanged: (_) {},
+              onDownload: (_) {},
+              onDelete: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final searchBounds = tester.getRect(find.byType(TextField));
+      final filterBounds = tester.getRect(
+        find.widgetWithText(ChoiceChip, '全部'),
+      );
+      final countBounds = tester.getRect(find.text('显示 3 / 3 个固件'));
+      expect(searchBounds.right, lessThan(filterBounds.left));
+      expect(filterBounds.right, lessThan(countBounds.left));
+      expect(countBounds.center.dy, closeTo(searchBounds.center.dy, 1));
+      expect(
+        tester.getSize(find.text(draft.filename)).height,
+        greaterThan(tester.getSize(find.text(archived.filename)).height),
+      );
+      expect(find.text('草稿占用，不可删除'), findsOneWidget);
+      expect(find.text('引用无法确认'), findsOneWidget);
+      final delete = find.widgetWithText(TextButton, '删除');
+      expect(delete, findsOneWidget);
+      expect(
+        find.descendant(
+          of: delete,
+          matching: find.byIcon(Icons.delete_outline),
+        ),
+        findsOneWidget,
+      );
+      final downloads = find.widgetWithText(OutlinedButton, '下载');
+      expect(downloads, findsNWidgets(3));
+      expect(
+        find.descendant(of: downloads, matching: find.byIcon(Icons.download)),
+        findsNWidgets(3),
+      );
+      final firstDownloadX = tester.getCenter(downloads.first).dx;
+      expect(tester.getCenter(downloads.at(1)).dx, firstDownloadX);
+      expect(tester.getCenter(downloads.last).dx, firstDownloadX);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'production deletion names the file and defaults to keyboard cancellation',
+    (tester) async {
+      bool? confirmed;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                confirmed = await confirmFirmwareDeletion(
+                  context,
+                  FirmwareBranch.main,
+                  archived,
+                );
+              },
+              child: const Text('删除'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(find.text('目标分支：main · 生产'), findsOneWidget);
+      expect(find.text(archived.filename), findsOneWidget);
+      expect(find.text('从生产分支删除'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(confirmed, isFalse);
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
+
+  testWidgets('the app shows its display name without a debug banner', (
+    tester,
+  ) async {
     await tester.pumpWidget(const FirmwareTool());
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).title,
+      'CYC 固件管理器',
+    );
     expect(find.byType(CheckedModeBanner), findsNothing);
   });
 
@@ -68,9 +294,9 @@ void main() {
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-      Brightness brightness() => Theme.of(
-        tester.element(find.byType(FirmwareDesktopScaffold)),
-      ).brightness;
+      Brightness brightness() =>
+          Theme.of(tester.element(find.byType(FirmwareDesktopScaffold)))
+              .brightness;
       Future<void> select(String label) async {
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
@@ -153,7 +379,7 @@ void main() {
     'wide sidebar and narrow drawer show the package version without moving branch controls',
     (tester) async {
       PackageInfo.setMockInitialValues(
-        appName: 'CYC 固件管理',
+        appName: 'CYC Firmware Manager',
         packageName: 'firmware_tool',
         version: '2.7.4',
         buildNumber: '12',
@@ -182,6 +408,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('2.7.4'), findsOneWidget);
+      expect(find.text('CYC 固件管理器'), findsOneWidget);
       expect(find.text('版本升级'), findsNothing);
       final token = find.widgetWithText(ListTile, 'Token 管理');
       final main = find.text('main · 生产');
@@ -196,6 +423,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(main, findsOneWidget);
       expect(token, findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.text('CYC 固件管理器'),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byType(DrawerButton));
       await tester.pumpAndSettle();
       expect(find.text('2.7.4'), findsOneWidget);

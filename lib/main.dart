@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'desktop_ui.dart';
 import 'firmware.dart';
+import 'firmware_inventory_ui.dart';
 import 'github.dart';
 import 'update_ui.dart';
 import 'updates.dart';
@@ -111,7 +112,7 @@ class _FirmwareToolState extends State<FirmwareTool> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'CYC 固件管理',
+    title: firmwareAppTitle,
     debugShowCheckedModeBanner: false,
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
@@ -155,6 +156,11 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   bool _installingUpdate = false;
   bool _synced = false;
   String? _syncProblem;
+  FirmwarePage _page = FirmwarePage.devices;
+  final _inventorySearch = TextEditingController();
+  final _inventoryTitle = FocusNode(skipTraversal: true);
+  FirmwareUsage? _inventoryFilter;
+  String? _deletingFilename;
   final _notices = FirmwareNotices();
   late final _updates = GitHubUpdates(
     _client,
@@ -175,6 +181,8 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   @override
   void dispose() {
+    _inventorySearch.dispose();
+    _inventoryTitle.dispose();
     _notices.dispose();
     _client.close();
     super.dispose();
@@ -304,6 +312,9 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _snapshot = null;
     _synced = false;
     _syncProblem = null;
+    _page = FirmwarePage.devices;
+    _inventorySearch.clear();
+    _inventoryFilter = null;
     if (mounted) _notices.dismiss();
   }
 
@@ -334,6 +345,65 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     });
     await _sync();
   });
+
+  String? _inventoryDeletionBlock(WorkspaceSnapshot snapshot) {
+    if (snapshot.status != WorkspaceStatus.current ||
+        snapshot.pendingPush != null) {
+      return '请先在「设备固件」处理待推送或分叉的提交，再删除固件。';
+    }
+    if (!_synced) return '本地快照可下载，同步成功后才能删除固件。';
+    return null;
+  }
+
+  Future<void> _downloadBinary(
+    WorkspaceSnapshot snapshot,
+    FirmwareBinary file,
+  ) => _run(() async {
+    final destination = await getSaveLocation(
+      suggestedName: file.filename,
+      confirmButtonText: '保存',
+    );
+    if (destination == null || !mounted) return;
+    await _workspace.downloadBinary(snapshot, file, File(destination.path));
+    _notify(NoticeKind.success, '已保存 ${p.basename(destination.path)}。');
+  });
+
+  Future<void> _deleteBinary(WorkspaceSnapshot snapshot, FirmwareBinary file) =>
+      _run(() async {
+        if ((_inventoryDeletionBlock(snapshot) ?? file.deletionBlock)
+            case final problem?) {
+          throw FirmwareProblem(problem);
+        }
+        if (!await confirmFirmwareDeletion(context, snapshot.branch, file) ||
+            !mounted) {
+          return;
+        }
+        setState(() {
+          _deletingFilename = file.filename;
+          _syncProblem = null;
+        });
+        try {
+          _snapshot = await _workspace.deleteBinary(snapshot, file);
+          _synced = true;
+          _notify(
+            NoticeKind.success,
+            '已从 ${snapshot.branch.label} 删除 ${file.filename}。',
+          );
+          if (mounted) _inventoryTitle.requestFocus();
+        } on AuthorizationRequired {
+          rethrow;
+        } on ReviewRequired {
+          await _sync();
+          rethrow;
+        } on FirmwareProblem catch (error) {
+          _synced = false;
+          _syncProblem = error.message;
+          _snapshot = await _workspace.cachedAfter(error);
+          rethrow;
+        } finally {
+          _deletingFilename = null;
+        }
+      });
 
   Future<bool> _confirm(String title, String body, String button) async =>
       await showDialog<bool>(
@@ -583,6 +653,10 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     final workspaceReady = _identity != null && _gitReady;
     return FirmwareDesktopScaffold(
       onManageToken: _busy || _installingUpdate ? null : _manageToken,
+      page: workspaceReady ? _page : null,
+      onPageChanged: workspaceReady && !_busy && !_installingUpdate
+          ? (page) => setState(() => _page = page)
+          : null,
       appearance: widget.appearance,
       updates: updates,
       onDrawerChanged: drawerChanged,
@@ -594,6 +668,14 @@ class _FirmwareHomeState extends State<FirmwareHome> {
             if (updateProgress != null) updateProgress,
             if (workspaceReady) _workspaceHeader(snapshot),
             if (_busy) const LinearProgressIndicator(),
+            if (_deletingFilename case final filename?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text('正在删除 $filename…'),
+                ),
+              ),
             Expanded(
               child: !workspaceReady
                   ? _loginPanel()
@@ -603,11 +685,29 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                         _busy ? '正在同步 ${_branch.name}…' : '没有可显示的固件快照。',
                       ),
                     )
+                  : _page == FirmwarePage.inventory
+                  ? _inventory(snapshot)
                   : _devices(snapshot),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _inventory(WorkspaceSnapshot snapshot) {
+    final deletionBlock = _inventoryDeletionBlock(snapshot);
+    final available = !_busy && !_installingUpdate;
+    return FirmwareInventory(
+      files: snapshot.binaries,
+      search: _inventorySearch,
+      filter: _inventoryFilter,
+      onFilterChanged: (filter) => setState(() => _inventoryFilter = filter),
+      deletionBlock: deletionBlock,
+      onDownload: available ? (file) => _downloadBinary(snapshot, file) : null,
+      onDelete: available && deletionBlock == null
+          ? (file) => _deleteBinary(snapshot, file)
+          : null,
     );
   }
 
@@ -631,9 +731,18 @@ class _FirmwareHomeState extends State<FirmwareHome> {
               spacing: 8,
               children: [
                 Expanded(
-                  child: Text('设备固件', style: theme.textTheme.headlineSmall),
+                  child: Focus(
+                    focusNode: _page == FirmwarePage.inventory
+                        ? _inventoryTitle
+                        : null,
+                    canRequestFocus: _page == FirmwarePage.inventory,
+                    child: Text(
+                      _page.title,
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                  ),
                 ),
-                if (snapshot != null)
+                if (snapshot != null && _page == FirmwarePage.devices)
                   OutlinedButton.icon(
                     onPressed: _canEdit(snapshot)
                         ? () => _chooseBinary(EditKind.addDevice)

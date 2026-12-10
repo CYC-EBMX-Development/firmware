@@ -47,7 +47,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 L"\u65e0\u6cd5\u6253\u5f00\u5b89\u88c5\u5411\u5bfc\u3002"
                 L"\u8bf7\u91cd\u65b0\u6253\u5f00\u5e94\u7528\uff0c"
                 L"\u6216\u4ece GitHub \u624b\u52a8\u4e0b\u8f7d\u5b89\u88c5\u3002",
-                L"CYC Firmware Tool", MB_OK | MB_ICONERROR);
+                L"CYC Firmware Manager", MB_OK | MB_ICONERROR);
   }
   return launched ? EXIT_SUCCESS : EXIT_FAILURE;
 }

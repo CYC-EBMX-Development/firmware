@@ -1,11 +1,14 @@
+#define AppDisplayName "CYC Firmware Manager"
+
 [Setup]
 AppId={{935D5E04-49B6-4D9A-92E2-B5CB11E3248A}
-AppName=CYC Firmware Tool
+AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 AppPublisher=CYC
 VersionInfoVersion={#NumericVersion}
 DefaultDirName={localappdata}\Programs\CYC\Firmware Tool
-DefaultGroupName=CYC Firmware Tool
+DefaultGroupName={#AppDisplayName}
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
@@ -22,5 +25,9 @@ SolidCompression=yes
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
+[InstallDelete]
+Type: files; Name: "{userprograms}\CYC Firmware Tool\CYC Firmware Tool.lnk"
+Type: dirifempty; Name: "{userprograms}\CYC Firmware Tool"
+
 [Icons]
-Name: "{group}\CYC Firmware Tool"; Filename: "{app}\firmware_tool.exe"; WorkingDir: "{app}"
+Name: "{group}\{#AppDisplayName}"; Filename: "{app}\firmware_tool.exe"; WorkingDir: "{app}"

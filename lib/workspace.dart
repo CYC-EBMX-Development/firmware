@@ -14,14 +14,18 @@ class WorkspaceSnapshot {
   const WorkspaceSnapshot({
     required this.branch,
     required this.revision,
+    required this.publishedRevision,
     required this.manifest,
+    required this.binaries,
     required this.status,
     required this.changes,
   });
 
   final FirmwareBranch branch;
   final String revision;
+  final String publishedRevision;
   final FirmwareManifest manifest;
+  final List<FirmwareBinary> binaries;
   final WorkspaceStatus status;
   final Map<EntryKey, FirmwareChange> changes;
 
@@ -31,8 +35,10 @@ class WorkspaceSnapshot {
 }
 
 class ReviewRequired extends FirmwareProblem {
-  const ReviewRequired() : super('分支或此条目的改动已更新。请重新检查后继续。');
+  const ReviewRequired([super.message = '分支或此条目的改动已更新。请重新检查后继续。']);
 }
+
+typedef _TreeEntry = ({String mode, String objectId, String name});
 
 class FirmwareWorkspace {
   FirmwareWorkspace(
@@ -392,6 +398,94 @@ class FirmwareWorkspace {
         await _blob(revision, checksumPath),
       );
 
+  Future<List<_TreeEntry>> _firmwareTree(String revision) async {
+    try {
+      final output = utf8.decode(
+        await _git(['ls-tree', '-z', '$revision:cyc']),
+      );
+      return [
+        for (final entry in output.split('\u0000'))
+          if (entry.isNotEmpty) _parseTreeEntry(entry),
+      ];
+    } on FormatException {
+      throw const FirmwareProblem('无法读取 Git 固件目录中的文件名或对象。');
+    }
+  }
+
+  _TreeEntry _parseTreeEntry(String entry) {
+    final tab = entry.indexOf('\t');
+    if (tab < 0) throw const FormatException();
+    final fields = entry.substring(0, tab).split(' ');
+    if (fields.length != 3) throw const FormatException();
+    return (
+      mode: fields[0],
+      objectId: fields[2],
+      name: entry.substring(tab + 1),
+    );
+  }
+
+  Future<List<FirmwareBinary>> _binaries(
+    String revision,
+    FirmwareManifest manifest,
+    Iterable<FirmwareChange> changes,
+  ) async {
+    final tree = await _firmwareTree(revision);
+    final names = <String, int>{};
+    final links = <String>{};
+    for (final file in tree) {
+      final name = file.name.toLowerCase();
+      names.update(name, (count) => count + 1, ifAbsent: () => 1);
+      if (file.mode == '120000') links.add(name);
+    }
+    final references = <String, List<EntryKey>>{};
+    final foldedReferences = <String>{};
+    var unresolved = false;
+    for (final device in manifest.devices.entries) {
+      for (final variant in device.value.entries) {
+        final url = variant.value.filename;
+        final name = url.toLowerCase();
+        if (!name.endsWith('.bin') ||
+            links.contains(name) ||
+            url.trim() != url ||
+            RegExp(r'[/\\%?#:\x00-\x1f]').hasMatch(url)) {
+          unresolved = true;
+        }
+        (references[url] ??= []).add((
+          device: device.key,
+          variant: variant.key,
+        ));
+        foldedReferences.add(name);
+      }
+    }
+    final drafts = {
+      for (final change in changes)
+        if (change.filename case final filename?) filename.toLowerCase(),
+    };
+    final files =
+        [
+          for (final file in tree)
+            if (_isRegularFile(file) &&
+                file.name.toLowerCase().endsWith('.bin'))
+              FirmwareBinary(
+                filename: file.name,
+                objectId: file.objectId,
+                references: List.unmodifiable(references[file.name] ?? []),
+                reservedByDraft: drafts.contains(file.name.toLowerCase()),
+                ambiguousReference:
+                    unresolved ||
+                    names[file.name.toLowerCase()]! > 1 ||
+                    foldedReferences.contains(file.name.toLowerCase()),
+              ),
+        ]..sort(
+          (a, b) =>
+              a.filename.toLowerCase().compareTo(b.filename.toLowerCase()),
+        );
+    return List.unmodifiable(files);
+  }
+
+  bool _isRegularFile(_TreeEntry entry) =>
+      entry.mode == '100644' || entry.mode == '100755';
+
   Future<void> _fetch() async {
     await _git([
       'fetch',
@@ -417,15 +511,21 @@ class FirmwareWorkspace {
     String revision,
     WorkspaceStatus status,
     Map<EntryKey, FirmwareChange> changes,
-  ) async => WorkspaceSnapshot(
-    branch: branch,
-    revision: revision,
-    manifest: await _manifest(
-      status == WorkspaceStatus.current ? revision : '$revision^',
-    ),
-    status: status,
-    changes: Map.unmodifiable(changes),
-  );
+  ) async {
+    final publishedRevision = status == WorkspaceStatus.current
+        ? revision
+        : await _text(['rev-parse', '$revision^']);
+    final manifest = await _manifest(publishedRevision);
+    return WorkspaceSnapshot(
+      branch: branch,
+      revision: revision,
+      publishedRevision: publishedRevision,
+      manifest: manifest,
+      binaries: await _binaries(publishedRevision, manifest, changes.values),
+      status: status,
+      changes: Map.unmodifiable(changes),
+    );
+  }
 
   Future<WorkspaceStatus> _relationship(String head, String remote) async {
     final counts = (await _text([
@@ -509,6 +609,100 @@ class FirmwareWorkspace {
       throw const FirmwareProblem('本地存在无法确认来源的提交，无法显示工作区。');
     }
     return _snapshot(head, status, changes);
+  });
+
+  Future<void> downloadBinary(
+    WorkspaceSnapshot reviewed,
+    FirmwareBinary binary,
+    File destination,
+  ) => _locked(() async {
+    if (reviewed.branch != branch || !reviewed.binaries.contains(binary)) {
+      throw const ReviewRequired();
+    }
+    await _verifyClone();
+    final path = p.normalize(destination.absolute.path);
+    final parent = await Directory(p.dirname(path)).resolveSymbolicLinks();
+    final workspaceRoot = await root.resolveSymbolicLinks();
+    final resolved = p.join(parent, p.basename(path));
+    String comparable(String value) =>
+        Platform.isWindows || Platform.isMacOS ? value.toLowerCase() : value;
+    if (p.equals(comparable(workspaceRoot), comparable(resolved)) ||
+        p.isWithin(comparable(workspaceRoot), comparable(resolved))) {
+      throw const FirmwareProblem('不能将固件下载到应用工作区。请选择其他保存位置。');
+    }
+    await _replaceFile(
+      File(resolved),
+      await _blob(reviewed.publishedRevision, 'cyc/${binary.filename}'),
+    );
+  });
+
+  Future<WorkspaceSnapshot> deleteBinary(
+    WorkspaceSnapshot reviewed,
+    FirmwareBinary binary,
+  ) => _locked(() async {
+    const changed = ReviewRequired('分支已更新，请检查后重新确认删除。');
+    if (reviewed.branch != branch ||
+        reviewed.status != WorkspaceStatus.current ||
+        reviewed.pendingPush != null ||
+        !reviewed.binaries.contains(binary)) {
+      throw changed;
+    }
+    final snapshot = await _sync();
+    if (snapshot.status != WorkspaceStatus.current ||
+        snapshot.pendingPush != null ||
+        snapshot.revision != reviewed.revision) {
+      throw changed;
+    }
+    final current = snapshot.binaries
+        .where((file) => file.filename == binary.filename)
+        .firstOrNull;
+    if (current == null || current.objectId != binary.objectId) throw changed;
+    if (current.deletionBlock case final problem?) {
+      throw FirmwareProblem(problem);
+    }
+
+    final path = 'cyc/${current.filename}';
+    final revision = snapshot.revision;
+    final temp = await root.createTemp('index-');
+    final index = p.join(temp.path, 'index');
+    final String commit;
+    try {
+      await _git(['read-tree', revision], index: index);
+      await _git(['update-index', '--force-remove', '--', path], index: index);
+      final diff = await _git([
+        'diff-index',
+        '--cached',
+        '--name-status',
+        '--no-renames',
+        '-z',
+        revision,
+        '--',
+      ], index: index);
+      if (!_equal(diff, utf8.encode('D\u0000$path\u0000'))) {
+        throw const FirmwareProblem('删除提交包含非预期的文件变动，已停止操作。');
+      }
+      commit = await _commitTree(
+        index,
+        revision,
+        'chore(firmware): 删除 ${jsonEncode(current.filename)}',
+      );
+    } finally {
+      await temp.delete(recursive: true);
+    }
+    try {
+      await _pushRevision(commit, expectedParent: revision);
+    } on AuthorizationRequired {
+      rethrow;
+    } on FirmwareProblem catch (error) {
+      throw FirmwareProblem('未确认远端已删除固件。请先同步分支，再检查文件是否仍存在。\n${error.message}');
+    }
+    try {
+      await _advance(commit);
+      await _git(['update-ref', _upstream, commit]);
+      return await _snapshot(commit, WorkspaceStatus.current, snapshot.changes);
+    } on FirmwareProblem catch (error) {
+      throw FirmwareProblem('远端已接受删除，但未能刷新本地快照。请同步分支。\n${error.message}');
+    }
   });
 
   Future<WorkspaceSnapshot> saveFirmware({
@@ -613,15 +807,10 @@ class FirmwareWorkspace {
         throw const FirmwareProblem('未发布固件文件校验失败，请重新选择固件。');
       }
       includeBinary = true;
-      final entries = utf8.decode(
-        await _git(['ls-tree', '-z', '$revision:cyc']),
-      );
-      for (final record
-          in entries.split('\u0000').where((record) => record.isNotEmpty)) {
-        final tab = record.indexOf('\t');
-        final name = record.substring(tab + 1);
+      for (final entry in await _firmwareTree(revision)) {
+        final name = entry.name;
         if (name.toLowerCase() != filename.toLowerCase()) continue;
-        if (name != filename || !record.startsWith('100')) {
+        if (name != filename || !_isRegularFile(entry)) {
           throw const FirmwareProblem('存在同名或仅大小写不同的固件路径，不能覆盖。');
         }
         if (!_equal(await _blob(revision, 'cyc/$filename'), binary)) {
@@ -732,23 +921,23 @@ class FirmwareWorkspace {
               preview.binaryChecksum) {
         throw const FirmwareProblem('待发布的文件与清单校验不一致，已停止提交。');
       }
-      final tree = await _text(['write-tree'], index: index);
-      return await _text(
-        [
-          'commit-tree',
-          tree,
-          '-p',
-          preview.revision,
-          '--no-gpg-sign',
-          '-F',
-          '-',
-        ],
-        input: utf8.encode('$message\n'),
-        author: true,
-      );
+      return await _commitTree(index, preview.revision, message);
     } finally {
       await temp.delete(recursive: true);
     }
+  }
+
+  Future<String> _commitTree(
+    String index,
+    String parent,
+    String message,
+  ) async {
+    final tree = await _text(['write-tree'], index: index);
+    return _text(
+      ['commit-tree', tree, '-p', parent, '--no-gpg-sign', '-F', '-'],
+      input: utf8.encode('$message\n'),
+      author: true,
+    );
   }
 
   Future<FirmwareManifest> _manifestFromIndex(String index) async =>
@@ -762,18 +951,25 @@ class FirmwareWorkspace {
     Map<EntryKey, FirmwareChange> changes,
     EntryKey target,
   ) async {
+    await _pushRevision(revision);
+    await _git(['update-ref', _upstream, revision]);
+    await _updateChange(changes, target, null);
+    return _snapshot(revision, WorkspaceStatus.current, changes);
+  }
+
+  Future<void> _pushRevision(String revision, {String? expectedParent}) async {
     await _git([
       'push',
       '--porcelain',
       '--no-verify',
       '--recurse-submodules=no',
+      // The deletion commit is a direct child; this rejects branch rewinds or removal as well as advances.
+      if (expectedParent != null)
+        '--force-with-lease=$_branchRef:$expectedParent',
       '--',
       _remote,
       '$revision:$_branchRef',
     ], network: true);
-    await _git(['update-ref', _upstream, revision]);
-    await _updateChange(changes, target, null);
-    return _snapshot(revision, WorkspaceStatus.current, changes);
   }
 
   Future<WorkspaceSnapshot> retryPush(

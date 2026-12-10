@@ -6,6 +6,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'firmware.dart';
 
+const firmwareAppTitle = 'CYC 固件管理器';
+
 enum NoticeKind { error, warning, success, info }
 
 typedef FirmwareNotice = ({NoticeKind kind, String text, String? scope});
@@ -262,11 +264,23 @@ class FirmwareBranchSelector extends StatelessWidget {
   );
 }
 
+enum FirmwarePage {
+  devices('设备固件', Icons.devices_outlined),
+  inventory('固件库', Icons.inventory_2_outlined);
+
+  const FirmwarePage(this.title, this.icon);
+
+  final String title;
+  final IconData icon;
+}
+
 class FirmwareDesktopScaffold extends StatefulWidget {
   const FirmwareDesktopScaffold({
     super.key,
     required this.body,
     required this.onManageToken,
+    this.page,
+    this.onPageChanged,
     this.appearance,
     this.updates,
     this.onDrawerChanged,
@@ -274,6 +288,8 @@ class FirmwareDesktopScaffold extends StatefulWidget {
 
   final Widget body;
   final VoidCallback? onManageToken;
+  final FirmwarePage? page;
+  final ValueChanged<FirmwarePage>? onPageChanged;
   final Widget? appearance;
   final Widget? updates;
   final ValueChanged<bool>? onDrawerChanged;
@@ -328,7 +344,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'CYC 固件管理',
+                        firmwareAppTitle,
                         style: theme.textTheme.titleMedium,
                       ),
                     ),
@@ -336,6 +352,25 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
                 ),
               ),
               const SizedBox(height: 24),
+              if (widget.page != null) ...[
+                for (final page in FirmwarePage.values)
+                  ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    leading: Icon(page.icon),
+                    title: Text(page.title),
+                    selected: widget.page == page,
+                    enabled: widget.onPageChanged != null,
+                    onTap: widget.onPageChanged == null
+                        ? null
+                        : () {
+                            if (inDrawer) Scaffold.of(context).closeDrawer();
+                            widget.onPageChanged!(page);
+                          },
+                  ),
+                const Divider(height: 28),
+              ],
               ListTile(
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -382,7 +417,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
       appBar: wide
           ? null
           : AppBar(
-              title: const Text('CYC 固件管理'),
+              title: const Text(firmwareAppTitle),
               backgroundColor: colors.surfaceContainerLow,
             ),
       drawer: wide ? null : Drawer(child: _sidebar(inDrawer: true)),

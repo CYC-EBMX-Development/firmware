@@ -61,6 +61,36 @@ enum EditKind { update, addVariant, addDevice }
 
 typedef EntryKey = ({String device, String variant});
 
+enum FirmwareUsage { inUse, unused, unknown }
+
+class FirmwareBinary {
+  const FirmwareBinary({
+    required this.filename,
+    required this.objectId,
+    required this.references,
+    required this.reservedByDraft,
+    required this.ambiguousReference,
+  });
+
+  final String filename;
+  final String objectId;
+  final List<EntryKey> references;
+  final bool reservedByDraft;
+  final bool ambiguousReference;
+
+  FirmwareUsage get usage => references.isNotEmpty
+      ? FirmwareUsage.inUse
+      : ambiguousReference
+      ? FirmwareUsage.unknown
+      : FirmwareUsage.unused;
+
+  String? get deletionBlock => switch (usage) {
+    FirmwareUsage.inUse => '清单引用，不可删除',
+    FirmwareUsage.unknown => '引用无法确认，不可删除',
+    FirmwareUsage.unused => reservedByDraft ? '草稿占用，不可删除' : null,
+  };
+}
+
 class FirmwareEntry {
   const FirmwareEntry(this.data);
 

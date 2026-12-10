@@ -90,11 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "CYC" "\0"
-            VALUE "FileDescription", "firmware_tool" "\0"
+            VALUE "FileDescription", "CYC Firmware Manager" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "firmware_tool" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 CYC. All rights reserved." "\0"
             VALUE "OriginalFilename", "firmware_tool.exe" "\0"
+            // ProductName is used to locate existing app data and secure storage.
             VALUE "ProductName", "firmware_tool" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END

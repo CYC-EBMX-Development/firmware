@@ -103,12 +103,231 @@ void main() {
     expected: snapshot.changes[target],
   );
 
-  Future<String> advanceTest() async {
+  Future<String> advanceTest({String? base}) async {
     await git(writer, ['checkout', 'test']);
+    if (base != null) await git(writer, ['merge', '--ff-only', base]);
     await git(writer, ['commit', '--allow-empty', '-m', 'Upstream update']);
     await git(writer, ['push', remote.path, 'test']);
     return git(writer, ['rev-parse', 'HEAD']);
   }
+
+  Future<String> publishHistory() async {
+    await File(p.join(writer.path, 'cyc', 'archived.BIN')).writeAsBytes(sample);
+    final nested = await Directory(p.join(writer.path, 'cyc', 'nested'))
+        .create();
+    await File(p.join(nested.path, 'not-in-inventory.bin'))
+        .writeAsBytes(sample);
+    await git(writer, ['add', 'cyc']);
+    await git(writer, ['commit', '-m', 'Add historical files']);
+    await git(writer, ['push', remote.path, 'main', 'HEAD:test']);
+    return git(writer, ['rev-parse', 'HEAD']);
+  }
+
+  test(
+    'lists regular binaries and downloads exact bytes from an offline snapshot',
+    () async {
+      await publishHistory();
+      final test = workspace(FirmwareBranch.test);
+      await test.sync();
+      final offline = await remote.rename(p.join(temp.path, 'origin-offline'));
+      try {
+        final result = await test.syncWithFallback();
+        expect(result.problem, isNotNull);
+        final snapshot = result.snapshot;
+        final [archive, current] = snapshot.binaries;
+        expect(archive.filename, 'archived.BIN');
+        expect(archive.usage, FirmwareUsage.unused);
+        expect(current.filename, 'sample.bin');
+        expect(current.references, [normal, pro]);
+        expect(current.usage, FirmwareUsage.inUse);
+        final output = File(p.join(temp.path, 'download.BIN'));
+        await test.downloadBinary(snapshot, archive, output);
+        expect(await output.readAsBytes(), sample);
+        await test.downloadBinary(snapshot, current, output);
+        expect(await output.readAsBytes(), [1, 2, 3]);
+        await expectLater(
+          test.downloadBinary(
+            snapshot,
+            archive,
+            File(p.join(app.path, 'protected.bin')),
+          ),
+          throwsA(
+            isA<FirmwareProblem>().having(
+              (error) => error.message,
+              'message',
+              contains('应用工作区'),
+            ),
+          ),
+        );
+      } finally {
+        await offline.rename(remote.path);
+      }
+    },
+  );
+
+  test('deletes only the selected blob on one branch and preserves history and drafts', () async {
+    final previous = await publishHistory();
+    final test = workspace(FirmwareBranch.test);
+    final reviewed = await saveDate(test, await test.sync(), pro);
+    final archive = reviewed.binaries.first;
+    final result = await test.deleteBinary(reviewed, archive);
+    expect(result.binaries.map((file) => file.filename), ['sample.bin']);
+    expect(result.changes, reviewed.changes);
+    expect(await remoteGit(['rev-parse', 'test^']), previous);
+    expect(await remoteGit(['rev-parse', 'main']), previous);
+    expect(
+      await remoteGit([
+        'diff-tree',
+        '--no-commit-id',
+        '--name-status',
+        '-r',
+        'test',
+      ]),
+      'D\tcyc/archived.BIN',
+    );
+    expect(
+      await remoteGit(['rev-parse', 'test^:cyc/archived.BIN']),
+      archive.objectId,
+    );
+  });
+
+  test(
+    'refuses deletion for manifest references and drafts saved after review',
+    () async {
+      final previous = await publishHistory();
+      final test = workspace(FirmwareBranch.test);
+      final reviewed = await test.sync();
+      final [archive, current] = reviewed.binaries;
+      await expectLater(
+        test.deleteBinary(reviewed, current),
+        throwsA(
+          isA<FirmwareProblem>().having(
+            (error) => error.message,
+            'message',
+            contains('清单引用'),
+          ),
+        ),
+      );
+      final drafted = await saveFirmware(
+        test,
+        reviewed,
+        filename: 'archived.BIN',
+      );
+      expect(drafted.binaries.first.usage, FirmwareUsage.unused);
+      expect(drafted.binaries.first.reservedByDraft, isTrue);
+      await expectLater(
+        test.deleteBinary(reviewed, archive),
+        throwsA(
+          isA<FirmwareProblem>().having(
+            (error) => error.message,
+            'message',
+            contains('草稿占用'),
+          ),
+        ),
+      );
+      expect(await remoteGit(['rev-parse', 'test']), previous);
+    },
+  );
+
+  test(
+    'does not classify a case-mismatched manifest reference as unused',
+    () async {
+      await publishHistory();
+      final manifestFile = File(p.join(writer.path, manifestPath));
+      final manifest = utf8.encode(
+        (await manifestFile.readAsString()).replaceFirst(
+          'sample.bin',
+          'ARCHIVED.bin',
+        ),
+      );
+      await manifestFile.writeAsBytes(manifest);
+      await File(p.join(writer.path, checksumPath))
+          .writeAsString(firmwareChecksum(manifest));
+      await git(writer, ['add', manifestPath, checksumPath]);
+      await git(writer, ['commit', '-m', 'Add ambiguous reference']);
+      await git(writer, ['push', remote.path, 'HEAD:test']);
+      final test = workspace(FirmwareBranch.test);
+      final reviewed = await test.sync();
+      final archive = reviewed.binaries.first;
+      expect(archive.usage, FirmwareUsage.unknown);
+      await expectLater(
+        test.deleteBinary(reviewed, archive),
+        throwsA(
+          isA<FirmwareProblem>().having(
+            (error) => error.message,
+            'message',
+            contains('引用无法确认'),
+          ),
+        ),
+      );
+      expect(await remoteGit(['rev-parse', 'test']), reviewed.revision);
+    },
+  );
+
+  test(
+    'does not delete a possible target of a referred symbolic link',
+    () async {
+      await publishHistory();
+      await Link(p.join(writer.path, 'cyc', 'alias.bin')).create('archived.BIN');
+      final manifestFile = File(p.join(writer.path, manifestPath));
+      final manifest = utf8.encode(
+        (await manifestFile.readAsString()).replaceFirst('sample.bin', 'alias.bin'),
+      );
+      await manifestFile.writeAsBytes(manifest);
+      await File(p.join(writer.path, checksumPath))
+          .writeAsString(firmwareChecksum(manifest));
+      await git(writer, ['add', manifestPath, checksumPath, 'cyc/alias.bin']);
+      await git(writer, ['commit', '-m', 'Reference a symbolic link']);
+      await git(writer, ['push', remote.path, 'HEAD:test']);
+      final test = workspace(FirmwareBranch.test);
+      final reviewed = await test.sync();
+      expect(reviewed.binaries.map((file) => file.filename), [
+        'archived.BIN',
+        'sample.bin',
+      ]);
+      expect(reviewed.binaries.first.usage, FirmwareUsage.unknown);
+      await expectLater(
+        test.deleteBinary(reviewed, reviewed.binaries.first),
+        throwsA(
+          isA<FirmwareProblem>().having(
+            (error) => error.message,
+            'message',
+            contains('引用无法确认'),
+          ),
+        ),
+      );
+    },
+    skip: Platform.isWindows,
+  );
+
+  test('requires new review after remote updates and leaves no pending deletion if push fails', () async {
+    final previous = await publishHistory();
+    final test = workspace(FirmwareBranch.test);
+    final reviewed = await test.sync();
+    final upstream = await advanceTest(base: previous);
+    await expectLater(
+      test.deleteBinary(reviewed, reviewed.binaries.first),
+      throwsA(isA<ReviewRequired>()),
+    );
+    final refreshed = (await test.cached())!;
+    expect(refreshed.revision, upstream);
+    await remoteGit(['config', 'receive.maxInputSize', '1']);
+    await expectLater(
+      test.deleteBinary(refreshed, refreshed.binaries.first),
+      throwsA(
+        isA<FirmwareProblem>().having(
+          (error) => error.message,
+          'message',
+          contains('未确认远端已删除'),
+        ),
+      ),
+    );
+    final after = await test.sync();
+    expect(after.revision, upstream);
+    expect(after.status, WorkspaceStatus.current);
+    expect(after.binaries.first.objectId, refreshed.binaries.first.objectId);
+    expect(await remoteGit(['rev-parse', 'test']), upstream);
+  });
 
   test(
     'sync distinguishes a usable local snapshot from a total failure',
