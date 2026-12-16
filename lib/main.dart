@@ -373,7 +373,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     List<FirmwareBinary> files,
   ) => _run(() async {
     final destination = await getSaveLocation(
-      suggestedName: 'firmware-${snapshot.branch.name}-selected.zip',
+      suggestedName: firmwareZipFilename(snapshot.branch, DateTime.now()),
       acceptedTypeGroups: [
         const XTypeGroup(label: 'ZIP', extensions: ['zip'], uniformTypeIdentifiers: ['public.zip-archive']),
       ],

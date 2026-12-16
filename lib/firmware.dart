@@ -25,6 +25,17 @@ const maxBinaryBytes = 100 * 1024 * 1024;
 String firmwareChecksum(List<int> bytes) => md5.convert(bytes).toString();
 String pendingBinaryId(List<int> bytes) => sha256.convert(bytes).toString();
 
+String firmwareZipFilename(FirmwareBranch branch, DateTime localTime) {
+  String twoDigits(int value) => value.toString().padLeft(2, '0');
+  final date =
+      '${localTime.year.toString().padLeft(4, '0')}'
+      '${twoDigits(localTime.month)}${twoDigits(localTime.day)}';
+  final time =
+      '${twoDigits(localTime.hour)}${twoDigits(localTime.minute)}'
+      '${twoDigits(localTime.second)}';
+  return 'CYC-Firmware-${branch.name}-$date-$time.zip';
+}
+
 bool validVersion(String version) {
   if (!RegExp(r'^20[0-9]{6}$').hasMatch(version)) return false;
   final year = int.parse(version.substring(0, 4));

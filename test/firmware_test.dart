@@ -22,6 +22,23 @@ void main() {
     );
   });
 
+  test(
+    'ZIP filename includes the source branch and local export timestamp',
+    () {
+      expect(
+        firmwareZipFilename(
+          FirmwareBranch.test,
+          DateTime(2026, 12, 16, 16, 28, 14),
+        ),
+        'CYC-Firmware-test-20261216-162814.zip',
+      );
+      expect(
+        firmwareZipFilename(FirmwareBranch.main, DateTime(2026, 1, 2, 3, 4, 5)),
+        'CYC-Firmware-main-20260102-030405.zip',
+      );
+    },
+  );
+
   test('detects an unambiguous date without guessing from other digits', () {
     expect(versionFromFilename('M3_OQC_260714V01.bin'), '20260714');
     expect(versionFromFilename('M3-20240229.bin'), '20240229');
