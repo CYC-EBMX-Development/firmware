@@ -108,9 +108,15 @@ void main() {
     final headerPosition = tester.getTopLeft(header);
     final filePosition = tester.getTopLeft(find.text(archived.filename));
     final singleLineHeight = tester.getSize(find.text('多选')).height;
+    final rowDownload = find.text('下载').hitTestable();
+    final rowDelete = find.text('删除').hitTestable();
+    expect(rowDownload, findsNWidgets(2));
+    expect(rowDelete, findsOneWidget);
     expect(selectAll, findsNothing);
     await tester.tap(find.text('多选'));
     await tester.pumpAndSettle();
+    expect(rowDownload, findsNothing);
+    expect(rowDelete, findsNothing);
     expect(tester.getSize(find.text('退出多选')).height, singleLineHeight);
     expect(tester.getTopLeft(header), headerPosition);
     expect(tester.widget<OutlinedButton>(batchDownload).onPressed, isNull);
@@ -131,7 +137,10 @@ void main() {
     await tester.tap(find.text('退出多选'));
     await tester.pumpAndSettle();
     expect(selectAll, findsNothing);
+    expect(rowDownload, findsNWidgets(2));
+    expect(rowDelete, findsOneWidget);
     expect(tester.getTopLeft(header), headerPosition);
+    expect(tester.getTopLeft(find.text(archived.filename)), filePosition);
     final clearSearch = find.byTooltip('清空搜索');
     expect(clearSearch, findsNothing);
     await tester.tap(find.widgetWithText(ChoiceChip, '在用'));

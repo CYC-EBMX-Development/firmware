@@ -161,6 +161,7 @@ class _FirmwareInventoryState extends State<FirmwareInventory> {
                 ColoredBox(
                   color: theme.colorScheme.surfaceContainerLow,
                   child: _inventoryRow(
+                    showActions: !_selecting,
                     selection: _selecting
                         ? Tooltip(
                             message: '全选当前搜索与筛选结果',
@@ -333,6 +334,7 @@ class _FirmwareInventoryState extends State<FirmwareInventory> {
     final restriction = file.deletionBlock;
     final checked = _selected.contains(file.filename);
     return _inventoryRow(
+      showActions: !_selecting,
       color: checked ? theme.colorScheme.secondaryContainer : null,
       selection: _selecting
           ? Checkbox(
@@ -432,7 +434,12 @@ Widget _usageLabel(ThemeData theme, FirmwareUsage usage) {
   );
 }
 
-Widget _inventoryRow({required List<Widget> cells, Widget? selection, Color? color}) => Container(
+Widget _inventoryRow({
+  required List<Widget> cells,
+  required bool showActions,
+  Widget? selection,
+  Color? color,
+}) => Container(
   color: color,
   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
   child: Row(
@@ -442,7 +449,16 @@ Widget _inventoryRow({required List<Widget> cells, Widget? selection, Color? col
       SizedBox(width: 36, height: 40, child: selection),
       Expanded(flex: 5, child: cells[0]),
       Expanded(flex: 5, child: cells[1]),
-      Expanded(flex: 3, child: cells[2]),
+      Expanded(
+        flex: 3,
+        child: Visibility(
+          visible: showActions,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: cells[2],
+        ),
+      ),
     ],
   ),
 );
