@@ -71,7 +71,9 @@ void main() {
                       onDownload: (file) => downloaded = file,
                       onDelete: (_) {},
                       onDownloadZip: (files) => exported = files,
-                      onDeleteBatch: branch == FirmwareBranch.test ? (_) {} : null,
+                      onDeleteBatch: branch == FirmwareBranch.test
+                          ? (_) {}
+                          : null,
                       deletionBlock: branch == FirmwareBranch.main
                           ? '本地快照可下载，同步成功后才能删除固件。'
                           : null,
@@ -120,20 +122,30 @@ void main() {
     expect(tester.getSize(find.text('退出多选')).height, singleLineHeight);
     expect(tester.getTopLeft(header), headerPosition);
     expect(tester.widget<OutlinedButton>(batchDownload).onPressed, isNull);
+    final clear = find.widgetWithText(TextButton, '清空');
+    final exit = find.widgetWithText(TextButton, '退出多选');
+    final actionCenters = [
+      for (final button in [clear, batchDownload, batchDelete, exit])
+        tester.getCenter(button),
+    ];
+    for (var i = 1; i < actionCenters.length; i++) {
+      expect(actionCenters[i].dx, greaterThan(actionCenters[i - 1].dx));
+      expect(actionCenters[i].dy, actionCenters.first.dy);
+    }
     await tester.tap(selectAll);
     await tester.pumpAndSettle();
-    expect(find.text('已选 2 / 2 个'), findsOneWidget);
+    expect(find.text('已选 2 个 · 当前结果 2 个'), findsOneWidget);
     expect(tester.getTopLeft(find.text(archived.filename)), filePosition);
     expect(tester.widget<TextButton>(batchDelete).onPressed, isNull);
     await tester.tap(batchDownload);
     expect(exported, [active, archived]);
     await tester.tap(find.widgetWithText(ChoiceChip, '未使用'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 / 1 个'), findsOneWidget);
+    expect(find.text('已选 1 个 · 当前结果 1 个'), findsOneWidget);
     expect(tester.widget<TextButton>(batchDelete).onPressed, isNotNull);
     await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 / 2 个'), findsOneWidget);
+    expect(find.text('已选 1 个 · 当前结果 2 个'), findsOneWidget);
     await tester.tap(find.text('退出多选'));
     await tester.pumpAndSettle();
     expect(selectAll, findsNothing);
@@ -237,6 +249,11 @@ void main() {
       final countBounds = tester.getRect(find.text('显示 3 / 3 个固件'));
       expect(searchBounds.right, lessThan(filterBounds.left));
       expect(countBounds.top, greaterThan(filterBounds.bottom));
+      final filenameColumn = tester.getRect(find.text('文件名'));
+      final statusColumn = tester.getRect(find.text('状态'));
+      final actionsColumn = tester.getRect(find.text('操作'));
+      expect(filenameColumn.width, greaterThan(statusColumn.width * 2));
+      expect(filenameColumn.width, greaterThan(actionsColumn.width * 2));
       expect(
         tester.getSize(find.text(draft.filename)).height,
         greaterThan(tester.getSize(find.text(archived.filename)).height),
@@ -261,6 +278,12 @@ void main() {
       final firstDownloadX = tester.getCenter(downloads.first).dx;
       expect(tester.getCenter(downloads.at(1)).dx, firstDownloadX);
       expect(tester.getCenter(downloads.last).dx, firstDownloadX);
+      final download = downloads.at(1);
+      expect(
+        tester.getRect(download).right,
+        lessThan(tester.getRect(delete).left),
+      );
+      expect(tester.getCenter(download).dy, tester.getCenter(delete).dy);
       expect(tester.takeException(), isNull);
     },
   );

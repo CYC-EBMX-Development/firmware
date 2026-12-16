@@ -35,6 +35,7 @@ class _FirmwareInventoryState extends State<FirmwareInventory> {
   bool _selecting = false;
   final _selected = <String>{};
   final _selectAllFocus = FocusNode();
+  final _enterSelectionFocus = FocusNode();
 
   List<FirmwareBinary> get _visible {
     final query = widget.search.text.trim().toLowerCase();
@@ -70,6 +71,7 @@ class _FirmwareInventoryState extends State<FirmwareInventory> {
   void dispose() {
     widget.search.removeListener(_pruneSelection);
     _selectAllFocus.dispose();
+    _enterSelectionFocus.dispose();
     super.dispose();
   }
 
@@ -220,111 +222,127 @@ class _FirmwareInventoryState extends State<FirmwareInventory> {
         : protected > 0
         ? '$protected 个不可删除项，请取消勾选。'
         : '仅选择当前筛选结果';
-    return Row(
-      spacing: 8,
-      children: [
-        Expanded(
-          child: Stack(
-            alignment: AlignmentDirectional.centerStart,
-            children: [
-              Visibility(
-                visible: !_selecting,
-                child: Text(
-                  '显示 ${filtered.length} / ${widget.files.length} 个固件',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-              Visibility(
-                visible: _selecting,
-                maintainState: true,
-                maintainAnimation: true,
-                maintainSize: true,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(8),
+    final available = widget.onDownloadZip != null;
+    void toggleSelection() {
+      setState(() {
+        _selecting = !_selecting;
+        _selected.clear();
+      });
+      (_selecting ? _selectAllFocus : _enterSelectionFocus).requestFocus();
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: _selecting ? colors.surfaceContainerLow : null,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Stack(
+          alignment: AlignmentDirectional.centerStart,
+          children: [
+            if (!_selecting)
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '显示 ${filtered.length} / ${widget.files.length} 个固件',
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      spacing: 8,
+                  OutlinedButton(
+                    focusNode: _enterSelectionFocus,
+                    onPressed: available && filtered.isNotEmpty
+                        ? toggleSelection
+                        : null,
+                    child: const Text('多选'),
+                  ),
+                ],
+              ),
+            Visibility(
+              visible: _selecting,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              child: Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Semantics(
-                                liveRegion: true,
-                                child: Text('已选 ${selected.length} / ${filtered.length} 个'),
-                              ),
-                              Tooltip(
-                                message: reason,
-                                child: Text(
-                                  reason,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            '已选 ${selected.length} 个 · 当前结果 ${filtered.length} 个',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        Wrap(
-                          alignment: WrapAlignment.end,
-                          spacing: 4,
-                          children: [
-                            TextButton(
-                              onPressed: selected.isEmpty || widget.onDownloadZip == null
-                                  ? null
-                                  : () {
-                                      setState(_selected.clear);
-                                      _selectAllFocus.requestFocus();
-                                    },
-                              child: const Text('清空'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: selected.isEmpty || widget.onDownloadZip == null
-                                  ? null
-                                  : () => widget.onDownloadZip!(selected),
-                              icon: const Icon(Icons.download),
-                              label: const Text('批量下载 ZIP'),
-                            ),
-                            TextButton.icon(
-                              style: TextButton.styleFrom(foregroundColor: colors.error),
-                              onPressed: selected.isEmpty || protected > 0 ||
-                                      widget.deletionBlock != null || widget.onDeleteBatch == null
-                                  ? null
-                                  : () => widget.onDeleteBatch!(selected),
-                              icon: const Icon(Icons.delete_outline),
-                              label: const Text('批量删除'),
-                            ),
-                          ],
+                        Tooltip(
+                          message: reason,
+                          child: Text(
+                            reason,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                ),
+                  Expanded(
+                    flex: 2,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        TextButton(
+                          onPressed: selected.isEmpty || !available
+                              ? null
+                              : () {
+                                  setState(_selected.clear);
+                                  _selectAllFocus.requestFocus();
+                                },
+                          child: const Text('清空'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: selected.isEmpty || !available
+                              ? null
+                              : () => widget.onDownloadZip!(selected),
+                          icon: const Icon(Icons.download),
+                          label: const Text('批量下载 ZIP'),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: colors.error,
+                          ),
+                          onPressed:
+                              selected.isEmpty ||
+                                  protected > 0 ||
+                                  widget.deletionBlock != null ||
+                                  widget.onDeleteBatch == null
+                              ? null
+                              : () => widget.onDeleteBatch!(selected),
+                          icon: const Icon(Icons.delete_outline),
+                          label: const Text('批量删除'),
+                        ),
+                        TextButton(
+                          onPressed: available ? toggleSelection : null,
+                          child: const Text('退出多选'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        SizedBox(
-          width: 124,
-          child: OutlinedButton(
-            onPressed: widget.onDownloadZip == null || (!_selecting && filtered.isEmpty)
-                ? null
-                : () {
-                    setState(() {
-                      _selecting = !_selecting;
-                      _selected.clear();
-                    });
-                    if (_selecting) _selectAllFocus.requestFocus();
-                  },
-            child: Text(_selecting ? '退出多选' : '多选'),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -442,24 +460,29 @@ Widget _inventoryRow({
 }) => Container(
   color: color,
   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-  child: Row(
-    crossAxisAlignment: CrossAxisAlignment.center,
-    spacing: 12,
-    children: [
-      SizedBox(width: 36, height: 40, child: selection),
-      Expanded(flex: 5, child: cells[0]),
-      Expanded(flex: 5, child: cells[1]),
-      Expanded(
-        flex: 3,
-        child: Visibility(
-          visible: showActions,
-          maintainState: true,
-          maintainAnimation: true,
-          maintainSize: true,
-          child: cells[2],
-        ),
-      ),
-    ],
+  child: LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        spacing: 12,
+        children: [
+          SizedBox(width: 36, height: 40, child: selection),
+          Expanded(child: cells[0]),
+          SizedBox(width: (width * .26).clamp(0.0, 176.0), child: cells[1]),
+          SizedBox(
+            width: (width * .32).clamp(0.0, 212.0),
+            child: Visibility(
+              visible: showActions,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              child: cells[2],
+            ),
+          ),
+        ],
+      );
+    },
   ),
 );
 
