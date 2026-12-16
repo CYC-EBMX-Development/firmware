@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-export LC_ALL=C
+# Keep tool output in English without forcing CocoaPods to use ASCII.
+export LC_ALL=en_US.UTF-8
 
 fail() {
   printf 'Error: %s\n' "$*" >&2

@@ -64,7 +64,7 @@ Debug 和 Profile 版也显示相同的更新入口，但不会检查更新。�
 
 ## 本地开发和打包
 
-本地开发推荐使用 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode，插件由 Swift Package Manager 管理，无需安装 CocoaPods；Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。使用 FVM 时，在项目根目录运行：
+本地开发推荐使用 [FVM](https://fvm.app/documentation/getting-started/installation)。项目使用 [`.fvmrc`](.fvmrc) 固定 Flutter 3.50.1（自带 Dart 3.14.0）。macOS 需要 Xcode；当前工作区也引用 CocoaPods，运行 `pod` 时需要 UTF-8 locale。Windows 可使用 Visual Studio 2022 或 2026，安装时勾选「使用 C++ 的桌面开发」工作负载（包括 MSVC、Windows SDK 和 CMake 工具；VS 2026 的生成器需要 CMake 4.2 或更新版本）。使用 FVM 时，在项目根目录运行：
 
 ```shell
 fvm install
