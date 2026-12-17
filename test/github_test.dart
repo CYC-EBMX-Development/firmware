@@ -85,15 +85,17 @@ void main() {
     var status = 401;
     var headers = <String, String>{};
     final auth = GitHubAuth(
-      MockClient(
-        (request) async => request.url.path == failedPath
-            ? http.Response(
-                'Untrusted response with $_classic',
-                status,
-                headers: headers,
-              )
-            : _defaultResponse(request.url.path),
-      ),
+      MockClient((request) async {
+        if (request.url.path != failedPath) {
+          return _defaultResponse(request.url.path);
+        }
+        if (status == 0) throw http.ClientException('Network unavailable');
+        return http.Response(
+          'Untrusted response with $_classic',
+          status,
+          headers: headers,
+        );
+      }),
       _tokens,
     );
 
@@ -111,10 +113,24 @@ void main() {
     await expectLater(auth.verify(_classic), throwsA(_problem('稍后重试')));
 
     headers = {};
-    await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 403')));
+    await expectLater(
+      auth.verify(_classic),
+      throwsA(allOf(_problem('HTTP 403'), isNot(isA<GitHubUnavailable>()))),
+    );
     failedPath = _testRef;
     status = 404;
     await expectLater(auth.verify(_classic), throwsA(_problem('HTTP 404')));
+
+    status = 503;
+    await expectLater(
+      auth.verify(_classic),
+      throwsA(allOf(_problem('HTTP 503'), isA<GitHubUnavailable>())),
+    );
+    status = 0;
+    await expectLater(
+      auth.verify(_classic),
+      throwsA(allOf(_problem('无法连接 GitHub'), isA<GitHubUnavailable>())),
+    );
   });
 
   test(

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'firmware.dart';
@@ -366,7 +367,11 @@ class FirmwareWorkspace {
   Future<void> _storeBinary(String id, List<int> bytes) async {
     final file = _binaryFile(id);
     await file.parent.create(recursive: true);
-    if (!await file.exists()) await _replaceFile(file, bytes);
+    if (await file.exists() && await file.length() == bytes.length) {
+      final cached = await sha256.bind(file.openRead()).first;
+      if (cached.toString() == id) return;
+    }
+    await _replaceFile(file, bytes);
   }
 
   Future<void> _updateChange(

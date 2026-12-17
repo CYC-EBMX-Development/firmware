@@ -11,3 +11,4 @@ build/
 coverage/
 *.iml
 .vscode/
+.github/

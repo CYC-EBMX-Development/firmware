@@ -1,12 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:firmware_tool/desktop_ui.dart';
 import 'package:firmware_tool/firmware.dart';
 import 'package:firmware_tool/firmware_inventory_ui.dart';
+import 'package:firmware_tool/github.dart';
 import 'package:firmware_tool/main.dart';
 import 'package:firmware_tool/workspace.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -425,6 +432,122 @@ void main() {
       await select('浅色');
       expect(brightness(), Brightness.light);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'cold start shows cached firmware read-only until authorization is denied',
+    (tester) async {
+      final root = await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('firmware-ui-');
+        addTearDown(() => root.delete(recursive: true));
+        final checkout = await Directory(p.join(root.path, 'test')).create();
+        final cyc = await Directory(p.join(checkout.path, 'cyc')).create();
+        final bytes = [1, 2, 3];
+        final manifest = utf8.encode(
+          jsonEncode({
+            'Controller': {
+              'Normal': {
+                'latest': '20261101',
+                'url': 'active.bin',
+                'md5': firmwareChecksum(bytes),
+              },
+            },
+          }),
+        );
+        await File(p.join(cyc.path, 'active.bin')).writeAsBytes(bytes);
+        await File(p.join(cyc.path, 'archived.bin')).writeAsBytes(bytes);
+        await File(p.join(cyc.path, 'firmware.json')).writeAsBytes(manifest);
+        await File(
+          p.join(cyc.path, 'firmware.md5'),
+        ).writeAsString(firmwareChecksum(manifest));
+        for (final args in [
+          ['init', '-b', 'test'],
+          ['remote', 'add', 'origin', repositoryUrl],
+          ['add', 'cyc'],
+          [
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '--no-gpg-sign',
+            '-m',
+            'Cached firmware',
+          ],
+          ['update-ref', 'refs/remotes/origin/test', 'HEAD'],
+        ]) {
+          final result = await Process.run(
+            'git',
+            args,
+            workingDirectory: checkout.path,
+          );
+          expect(result.exitCode, 0, reason: '${result.stderr}');
+        }
+        return root;
+      });
+
+      const storage = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        expect(call.method, 'read');
+        return 'ghp_fixture';
+      });
+      messenger.setMockMethodCallHandler(paths, (call) async {
+        expect(call.method, 'getApplicationSupportDirectory');
+        return root!.path;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(storage, null);
+        messenger.setMockMethodCallHandler(paths, null);
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      var status = 503;
+      await http.runWithClient(() async {
+        await tester.runAsync(() async {
+          await tester.pumpWidget(const FirmwareTool());
+          final elapsed = Stopwatch()..start();
+          while (find.byType(LinearProgressIndicator).evaluate().isNotEmpty &&
+              elapsed.elapsed < const Duration(seconds: 10)) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await tester.pump();
+          }
+        });
+        await tester.pump();
+        expect(find.text('离线 · 只读'), findsOneWidget);
+        final row = tester.widget<FirmwareEntryRow>(
+          find.byType(FirmwareEntryRow),
+        );
+        expect(row.onFirmware, isNull);
+        expect(row.onDate, isNull);
+        await tester.tap(find.text('固件库').first);
+        await tester.pumpAndSettle();
+        expect(find.text('archived.bin'), findsOneWidget);
+        final inventory = tester.widget<FirmwareInventory>(
+          find.byType(FirmwareInventory),
+        );
+        expect(inventory.onDownload, isNotNull);
+        expect(inventory.onDownloadZip, isNotNull);
+        expect(inventory.onDelete, isNull);
+        expect(inventory.onDeleteBatch, isNull);
+
+        status = 403;
+        await tester.tap(find.text('重新验证并同步'));
+        await tester.pumpAndSettle();
+        expect(find.text('打开 Token 管理'), findsOneWidget);
+        expect(find.byType(FirmwareInventory), findsNothing);
+        expect(find.text('离线 · 只读'), findsNothing);
+      }, () => MockClient((request) async {
+        expect(request.url.path, '/user');
+        return http.Response('', status);
+      }));
     },
   );
 

@@ -124,6 +124,24 @@ void main() {
     return git(writer, ['rev-parse', 'HEAD']);
   }
 
+  test('reselecting the original firmware repairs a corrupt draft', () async {
+    final workspaceWithDraft = workspace(FirmwareBranch.test);
+    final initial = await workspaceWithDraft.sync();
+    final saved = await saveFirmware(workspaceWithDraft, initial);
+    final draft = saved.changes[normal]!;
+    final binary = File(p.join(app.path, 'test-binaries', draft.binaryId!));
+    await binary.writeAsBytes(List.filled(sample.length, 0));
+    await expectLater(
+      workspaceWithDraft.preview(draft),
+      throwsA(isA<FirmwareProblem>()),
+    );
+
+    final repaired = await saveFirmware(workspaceWithDraft, saved);
+    expect(repaired.changes[normal], draft);
+    final preview = await workspaceWithDraft.preview(draft);
+    expect(preview.files['cyc/${draft.filename}'], sample);
+  });
+
   test(
     'lists regular binaries and downloads exact bytes from an offline snapshot',
     () async {

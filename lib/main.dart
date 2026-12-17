@@ -156,6 +156,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   bool _installingUpdate = false;
   bool _synced = false;
   String? _syncProblem;
+  GitHubUnavailable? _offlineProblem;
   FirmwarePage _page = FirmwarePage.devices;
   final _inventorySearch = TextEditingController();
   final _inventoryTitle = FocusNode(skipTraversal: true);
@@ -238,19 +239,44 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   Future<void> _start() => _run(() async {
     final token = await _tokens.read();
     if (!mounted) return;
-    setState(() => _updateToken = token);
     _hasSavedToken = token != null;
     if (token == null) {
       _resetSession();
     } else {
-      _identity = await _auth.verify(token);
+      try {
+        final identity = await _verifySavedToken(token);
+        if (!mounted) return;
+        _identity = identity;
+        _offlineProblem = null;
+      } on GitHubUnavailable catch (error) {
+        if (!mounted) return;
+        _identity = null;
+        _offlineProblem = error;
+      }
     }
+    setState(() => _updateToken = _identity?.token);
     _gitReady = false;
     await FirmwareWorkspace.checkGit();
     _root = await getApplicationSupportDirectory();
     _gitReady = true;
-    if (_identity != null) await _sync();
+    if (_identity != null || _offlineProblem != null) await _sync();
   });
+
+  Future<GitHubIdentity> _verifySavedToken(String token) async {
+    try {
+      return await _auth.verify(token);
+    } on GitHubUnavailable {
+      rethrow;
+    } on FirmwareProblem {
+      if (mounted) {
+        setState(() {
+          _updateToken = null;
+          _resetSession();
+        });
+      }
+      rethrow;
+    }
+  }
 
   Future<void> _manageToken() async {
     if (_busy || _installingUpdate) return;
@@ -270,7 +296,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           if (token == null) {
             throw const FirmwareProblem('本机没有已保存的 Token，请重新填写。');
           }
-          final identity = await _auth.verify(token);
+          final identity = await _verifySavedToken(token);
           if (mounted) setState(() => _useIdentity(identity));
         },
         onClear: () async {
@@ -312,6 +338,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _snapshot = null;
     _synced = false;
     _syncProblem = null;
+    _offlineProblem = null;
     _page = FirmwarePage.devices;
     _inventorySearch.clear();
     _inventoryFilter = null;
@@ -322,6 +349,11 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     _synced = false;
     _syncProblem = null;
     final workspace = _workspace;
+    if (_offlineProblem case final unavailable?) {
+      _snapshot = null;
+      _snapshot = await workspace.cachedAfter(unavailable);
+      return;
+    }
     try {
       final result = await workspace.syncWithFallback();
       _snapshot = result.snapshot;
@@ -347,6 +379,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   });
 
   String? _inventoryDeletionBlock(WorkspaceSnapshot snapshot) {
+    if (_offlineProblem != null) return '离线时只能浏览和下载本地快照。';
     if (snapshot.status != WorkspaceStatus.current ||
         snapshot.pendingPush != null) {
       return '请先在「设备固件」处理待推送或分叉的提交，再删除固件。';
@@ -677,7 +710,8 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     ValueChanged<bool>? drawerChanged,
   }) {
     final snapshot = _snapshot;
-    final workspaceReady = _identity != null && _gitReady;
+    final workspaceReady =
+        _gitReady && (_identity != null || _offlineProblem != null);
     return FirmwareDesktopScaffold(
       onManageToken: _busy || _installingUpdate ? null : _manageToken,
       page: workspaceReady ? _page : null,
@@ -745,12 +779,15 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 
   bool _canEdit(WorkspaceSnapshot snapshot) =>
       !_busy &&
+      _identity != null &&
       snapshot.status == WorkspaceStatus.current &&
       snapshot.pendingPush == null;
 
   Widget _workspaceHeader(WorkspaceSnapshot? snapshot) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final offline = _offlineProblem;
+    final problem = offline?.message ?? _syncProblem;
     return Material(
       color: colors.surfaceContainerLowest,
       child: Padding(
@@ -794,9 +831,13 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                   onChanged: _busy ? null : _switchBranch,
                 ),
                 OutlinedButton.icon(
-                  onPressed: _busy ? null : () => _run(_sync),
+                  onPressed: _busy
+                      ? null
+                      : offline != null
+                      ? _start
+                      : () => _run(_sync),
                   icon: const Icon(Icons.sync),
-                  label: const Text('同步分支'),
+                  label: Text(offline != null ? '重新验证并同步' : '同步分支'),
                 ),
               ],
             ),
@@ -811,9 +852,13 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                     colors.tertiaryContainer,
                     colors.onTertiaryContainer,
                   ),
-                if (snapshot != null)
+                if (snapshot != null || offline != null)
                   _statusLabel(
-                    _synced ? '已检查远端' : '本地快照',
+                    offline != null
+                        ? '离线 · 只读'
+                        : _synced
+                        ? '已检查远端'
+                        : '本地快照',
                     _synced
                         ? colors.primaryContainer
                         : colors.tertiaryContainer,
@@ -821,7 +866,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
                         ? colors.onPrimaryContainer
                         : colors.onTertiaryContainer,
                   ),
-                if (_syncProblem case final problem?)
+                if (problem != null)
                   TextButton(
                     onPressed: () => _showSyncDetails(problem),
                     child: const Text('同步详情'),
@@ -840,12 +885,16 @@ class _FirmwareHomeState extends State<FirmwareHome> {
   }
 
   void _showSyncDetails(String problem) {
+    final offline = _offlineProblem != null;
+    final details = offline
+        ? '可浏览和下载已有的本地快照。恢复连接后，请重新验证并同步。'
+        : '远端同步未完成，普通上传暂不可用。请检查问题后重新同步。';
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('正在使用本地快照'),
+        title: Text(offline ? '离线 · 只读' : '正在使用本地快照'),
         scrollable: true,
-        content: SelectableText('远端同步未完成，普通上传暂不可用。请检查问题后重新同步。\n\n$problem'),
+        content: SelectableText('$details\n\n$problem'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -983,6 +1032,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       onDiscard: canEdit && change != null ? () => _discard(change) : null,
       onPublish:
           !_busy &&
+              _identity != null &&
               change != null &&
               (pending || (canEdit && _synced && validVersion(change.version)))
           ? () => _publish(change)

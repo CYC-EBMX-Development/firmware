@@ -16,6 +16,10 @@ class AuthorizationRequired extends FirmwareProblem {
   const AuthorizationRequired(super.message);
 }
 
+class GitHubUnavailable extends FirmwareProblem {
+  const GitHubUnavailable(super.message);
+}
+
 class GitHubIdentity {
   const GitHubIdentity(this.login, this.id, this.token);
 
@@ -113,6 +117,9 @@ class GitHubAuth {
           '组织审批或 SSO 设置，以及 test 分支是否存在。',
         );
       }
+      if (status >= 500 && status < 600) {
+        throw GitHubUnavailable('GitHub 服务暂不可用（HTTP $status），请稍后重试。');
+      }
       if (status < 200 || status >= 300) {
         throw FirmwareProblem('GitHub 请求失败（HTTP $status）。');
       }
@@ -122,9 +129,9 @@ class GitHubAuth {
     } on FormatException {
       throw const FirmwareProblem('无法识别 GitHub 的响应。');
     } on http.ClientException {
-      throw const FirmwareProblem('无法连接 GitHub，请检查网络后重试。');
+      throw const GitHubUnavailable('无法连接 GitHub，请检查网络后重试。');
     } on TimeoutException {
-      throw const FirmwareProblem('连接 GitHub 超时，请重试。');
+      throw const GitHubUnavailable('连接 GitHub 超时，请重试。');
     }
   }
 }
