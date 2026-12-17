@@ -456,10 +456,7 @@ class FirmwareWorkspace {
       for (final variant in device.value.entries) {
         final url = variant.value.filename;
         final name = url.toLowerCase();
-        if (!name.endsWith('.bin') ||
-            links.contains(name) ||
-            url.trim() != url ||
-            RegExp(r'[/\\%?#:\x00-\x1f]').hasMatch(url)) {
+        if (!_isDirectBinaryReference(url) || links.contains(name)) {
           unresolved = true;
         }
         (references[url] ??= []).add((
@@ -497,6 +494,11 @@ class FirmwareWorkspace {
 
   bool _isRegularFile(_TreeEntry entry) =>
       entry.mode == '100644' || entry.mode == '100755';
+
+  bool _isDirectBinaryReference(String url) =>
+      url.toLowerCase().endsWith('.bin') &&
+      url.trim() == url &&
+      !RegExp(r'[/\\%?#:\x00-\x1f]').hasMatch(url);
 
   Future<void> _fetch() async {
     await _git([
@@ -552,6 +554,20 @@ class FirmwareWorkspace {
         : WorkspaceStatus.diverged;
   }
 
+  Future<WorkspaceStatus> _reviewedDeletionStatus(
+    WorkspaceStatus status,
+    String head,
+    String remote,
+    FirmwareChange? pending,
+  ) async {
+    if (status == WorkspaceStatus.pendingPush &&
+        pending?.kind.deletes == true &&
+        remote != await _text(['rev-parse', '$head^'])) {
+      return WorkspaceStatus.diverged;
+    }
+    return status;
+  }
+
   Future<WorkspaceSnapshot> _sync() async {
     await _ensureClone();
     await _fetch();
@@ -561,7 +577,13 @@ class FirmwareWorkspace {
     final pending = changes.values
         .where((change) => change.pendingCommit != null)
         .firstOrNull;
-    final status = await _relationship(head, remote);
+    final relationship = await _relationship(head, remote);
+    final status = await _reviewedDeletionStatus(
+      relationship,
+      head,
+      remote,
+      pending,
+    );
     if (status != WorkspaceStatus.current) {
       if (pending?.pendingCommit != head) {
         throw const FirmwareProblem('本地存在无法确认来源的提交，已停止同步和发布。');
@@ -611,11 +633,16 @@ class FirmwareWorkspace {
     if (!await Directory(_directory).exists()) return null;
     await _verifyClone();
     final head = await _head();
-    final status = await _relationship(
-      head,
-      await _text(['rev-parse', _upstream]),
-    );
+    final remote = await _text(['rev-parse', _upstream]);
     final changes = await _readChanges();
+    final status = await _reviewedDeletionStatus(
+      await _relationship(head, remote),
+      head,
+      remote,
+      changes.values
+          .where((change) => change.pendingCommit == head)
+          .firstOrNull,
+    );
     if (status != WorkspaceStatus.current &&
         !changes.values.any((change) => change.pendingCommit == head)) {
       throw const FirmwareProblem('本地存在无法确认来源的提交，无法显示工作区。');
@@ -741,30 +768,8 @@ class FirmwareWorkspace {
     final String commit;
     try {
       await _git(['read-tree', revision], index: index);
-      await _git(
-        ['update-index', '--force-remove', '-z', '--stdin'],
-        index: index,
-        input: utf8.encode('${paths.join('\u0000')}\u0000'),
-      );
-      final diff = await _git([
-        'diff-index',
-        '--cached',
-        '--name-status',
-        '--no-renames',
-        '-z',
-        revision,
-        '--',
-      ], index: index);
-      final records = utf8.decode(diff).split('\u0000');
-      if (records.length != paths.length * 2 + 1 ||
-          records.last.isNotEmpty ||
-          {
-            for (var i = 0; i < records.length - 1; i += 2)
-              if (records[i] == 'D' && paths.contains(records[i + 1]))
-                records[i + 1],
-          }.length != paths.length) {
-        throw const FirmwareProblem('删除提交包含非预期的文件变动，已停止操作。');
-      }
+      await _removeIndexPaths(index, paths);
+      await _verifyIndexPaths(index, revision, {}, paths);
       commit = await _commitTree(
         index,
         revision,
@@ -791,6 +796,48 @@ class FirmwareWorkspace {
     }
   });
 
+  Future<void> _removeIndexPaths(String index, Set<String> paths) async {
+    if (paths.isEmpty) return;
+    await _git(
+      ['update-index', '--force-remove', '-z', '--stdin'],
+      index: index,
+      input: utf8.encode('${paths.join('\u0000')}\u0000'),
+    );
+  }
+
+  Future<void> _verifyIndexPaths(
+    String index,
+    String revision,
+    Set<String> writes,
+    Set<String> removals,
+  ) async {
+    final diff = await _git([
+      'diff-index',
+      '--cached',
+      '--name-status',
+      '--no-renames',
+      '-z',
+      revision,
+      '--',
+    ], index: index);
+    final records = utf8.decode(diff).split('\u0000');
+    if (records.length != (writes.length + removals.length) * 2 + 1 ||
+        records.last.isNotEmpty) {
+      throw const FirmwareProblem('提交包含非预期的文件变动，已停止操作。');
+    }
+    final seen = <String>{};
+    for (var i = 0; i < records.length - 1; i += 2) {
+      final status = records[i];
+      final path = records[i + 1];
+      if (!seen.add(path) ||
+          !(status == 'D'
+              ? removals.contains(path)
+              : (status == 'A' || status == 'M') && writes.contains(path))) {
+        throw const FirmwareProblem('提交包含非预期的文件变动，已停止操作。');
+      }
+    }
+  }
+
   Future<WorkspaceSnapshot> saveFirmware({
     required EntryKey target,
     required EditKind kind,
@@ -799,55 +846,118 @@ class FirmwareWorkspace {
     required Uint8List binary,
     required String baseRevision,
     required FirmwareChange? expected,
-  }) => _edit(target, expected, (manifest, changes) async {
-    if (kind == EditKind.addDevice &&
-        changes.values.any(
-          (change) =>
-              change.target.device == target.device && change.target != target,
-        )) {
-      throw const FirmwareProblem('此设备已有未发布条目，请先上传或撤销该条目。');
-    }
-    validateBinaryName(filename);
-    _validateBinary(binary);
-    final id = pendingBinaryId(binary);
-    final FirmwareChange change = (
-      kind: kind,
-      target: target,
-      filename: filename,
-      binaryId: id,
-      version: version,
-      baseRevision: baseRevision,
-      pendingCommit: null,
-    );
-    manifest.validateChange(branch: branch, change: change);
-    await _storeBinary(id, binary);
-    return change;
-  });
+  }) => saveVariant(
+    target: target,
+    kind: kind,
+    name: expected?.newName ?? target.variant!,
+    version: version,
+    replacement: (filename: filename, bytes: binary),
+    baseRevision: baseRevision,
+    expected: expected,
+  );
 
   Future<WorkspaceSnapshot> saveDate({
     required EntryKey target,
     required String version,
     required String baseRevision,
     required FirmwareChange? expected,
-  }) => _edit(target, expected, (manifest, _) async {
-    if (expected?.binaryId == null &&
+  }) => saveVariant(
+    target: target,
+    kind: expected?.kind ?? EditKind.update,
+    name: expected?.newName ?? target.variant!,
+    version: version,
+    baseRevision: baseRevision,
+    expected: expected,
+  );
+
+  Future<WorkspaceSnapshot> saveVariant({
+    required EntryKey target,
+    required EditKind kind,
+    required String name,
+    required String version,
+    required String baseRevision,
+    required FirmwareChange? expected,
+    ({String filename, Uint8List bytes})? replacement,
+  }) => _edit(target, expected, (manifest, changes) async {
+    if (kind.structural || expected?.kind.structural == true) {
+      throw const FirmwareProblem('请先撤销删除草稿，再编辑变体。');
+    }
+    final newName = name.trim() == target.variant ? null : name.trim();
+    if (replacement == null &&
+        version == (expected?.version ?? manifest.entry(target)?.version) &&
+        newName == expected?.newName) {
+      return expected;
+    }
+    if (replacement != null) {
+      validateBinaryName(replacement.filename);
+      _validateBinary(replacement.bytes);
+    }
+    final id = replacement == null
+        ? expected?.binaryId
+        : pendingBinaryId(replacement.bytes);
+    if (id == null &&
+        newName == null &&
         manifest.entry(target)?.version == version) {
       return null;
     }
-    final change =
-        expected?.revise(version: version) ??
-        (
-          kind: EditKind.update,
-          target: target,
-          filename: null,
-          binaryId: null,
-          version: version,
-          baseRevision: baseRevision,
-          pendingCommit: null,
-        );
-    manifest.validateChange(branch: branch, change: change);
+    final FirmwareChange change = (
+      kind: kind,
+      target: target,
+      filename: replacement?.filename ?? expected?.filename,
+      binaryId: id,
+      version: version,
+      baseRevision: baseRevision,
+      pendingCommit: null,
+      newName: newName,
+      cleanFirmware: false,
+    );
+    _validateDraft(manifest, changes, change);
+    if (replacement != null) await _storeBinary(id!, replacement.bytes);
     return change;
-  });
+  }, baseRevision: baseRevision);
+
+  Future<WorkspaceSnapshot> saveStructure({
+    required EntryKey target,
+    required EditKind kind,
+    required String baseRevision,
+    String? newName,
+    bool cleanFirmware = false,
+  }) => _edit(target, null, (manifest, changes) async {
+    if (!kind.structural ||
+        (kind == EditKind.renameDevice) != (newName != null) ||
+        (cleanFirmware && !kind.deletes)) {
+      throw const FirmwareProblem('设备或变体操作无效。');
+    }
+    if (kind == EditKind.renameDevice && newName!.trim() == target.device) {
+      return null;
+    }
+    final FirmwareChange change = (
+      kind: kind,
+      target: target,
+      filename: null,
+      binaryId: null,
+      version: '',
+      baseRevision: baseRevision,
+      pendingCommit: null,
+      newName: newName?.trim(),
+      cleanFirmware: cleanFirmware,
+    );
+    _validateDraft(manifest, changes, change);
+    return change;
+  }, baseRevision: baseRevision);
+
+  void _validateDraft(
+    FirmwareManifest manifest,
+    Map<EntryKey, FirmwareChange> changes,
+    FirmwareChange change,
+  ) {
+    manifest.validateChange(branch: branch, change: change);
+    if (changes.values.any(
+      (other) => other.target != change.target && change.conflictsWith(other),
+    )) {
+      throw const FirmwareProblem('此操作与未发布的草稿冲突，请先上传或撤销相关草稿。');
+    }
+  }
 
   Future<WorkspaceSnapshot> discardChange(FirmwareChange expected) =>
       _edit(expected.target, expected, (_, _) async => null);
@@ -859,8 +969,9 @@ class FirmwareWorkspace {
       FirmwareManifest,
       Map<EntryKey, FirmwareChange>,
     )
-    build,
-  ) => _locked(() async {
+    build, {
+    String? baseRevision,
+  }) => _locked(() async {
     await _verifyClone();
     final changes = await _readChanges();
     if (changes.values.any((change) => change.pendingCommit != null)) {
@@ -868,6 +979,9 @@ class FirmwareWorkspace {
     }
     if (changes[target] != expected) throw const ReviewRequired();
     final revision = await _head();
+    if (baseRevision != null && revision != baseRevision) {
+      throw const ReviewRequired();
+    }
     final manifest = await _manifest(revision);
     final next = await build(manifest, changes);
     if (next != expected) await _updateChange(changes, target, next);
@@ -877,8 +991,10 @@ class FirmwareWorkspace {
   Future<ReleasePreview> _prepare(
     String revision,
     FirmwareChange change,
+    Map<EntryKey, FirmwareChange> changes,
   ) async {
     final manifest = await _manifest(revision);
+    _validateDraft(manifest, changes, change);
     List<int>? binary;
     var includeBinary = false;
     if (change.filename case final filename?) {
@@ -913,9 +1029,25 @@ class FirmwareWorkspace {
       includeBinary: includeBinary,
     );
     if (binary == null &&
+        preview.filename != null &&
         firmwareChecksum(await _blob(revision, 'cyc/${preview.filename}')) !=
             preview.binaryChecksum) {
       throw const FirmwareProblem('现有固件与清单校验不一致，已停止发布。');
+    }
+    if (change.cleanFirmware) {
+      final next = FirmwareManifest.read(
+        preview.files[manifestPath]!,
+        preview.files[checksumPath]!,
+      );
+      final candidates = preview.affectedEntries.values
+          .map((entry) => entry.filename)
+          .where(_isDirectBinaryReference)
+          .toSet();
+      for (final file in await _binaries(revision, next, changes.values)) {
+        if (candidates.contains(file.filename) && file.deletionBlock == null) {
+          preview.removedPaths.add('cyc/${file.filename}');
+        }
+      }
     }
     for (final path in [manifestPath, checksumPath]) {
       if (_equal(preview.files[path]!, await _blob(revision, path))) {
@@ -941,7 +1073,7 @@ class FirmwareWorkspace {
       throw const FirmwareProblem('请先处理已有的待推送提交。');
     }
     if (changes[expected.target] != expected) throw const ReviewRequired();
-    return _prepare(await _head(), expected);
+    return _prepare(await _head(), expected, changes);
   });
 
   Future<WorkspaceSnapshot> publish(
@@ -958,7 +1090,15 @@ class FirmwareWorkspace {
         change != approved.change) {
       throw const ReviewRequired();
     }
-    final preview = await _prepare(snapshot.revision, approved.change);
+    final preview = await _prepare(
+      snapshot.revision,
+      change!,
+      snapshot.changes,
+    );
+    if (preview.removedPaths.length != approved.removedPaths.length ||
+        !preview.removedPaths.containsAll(approved.removedPaths)) {
+      throw const ReviewRequired('可清理的固件已变化，请重新检查上传预览。');
+    }
     if (message.trim().isEmpty || message.contains('\u0000')) {
       throw const FirmwareProblem('请输入有效的提交说明。');
     }
@@ -974,7 +1114,12 @@ class FirmwareWorkspace {
       approved.change.revise(commit: commit),
     );
     await _advance(commit);
-    return _push(commit, changes, approved.change.target);
+    return _push(
+      commit,
+      changes,
+      approved.change.target,
+      expectedParent: change.kind.deletes ? snapshot.revision : null,
+    );
   });
 
   Future<String> _commit(ReleasePreview preview, String message) async {
@@ -997,16 +1142,23 @@ class FirmwareWorkspace {
           '100644,$object,${file.key}',
         ], index: index);
       }
+      await _removeIndexPaths(index, preview.removedPaths);
       final stagedManifest = await _manifestFromIndex(index);
-      final target = stagedManifest.entry(preview.change.target);
-      if (target?.data['md5'] != preview.binaryChecksum ||
-          target?.filename != preview.filename ||
-          firmwareChecksum(
-                await _blob('', 'cyc/${preview.filename}', index: index),
-              ) !=
-              preview.binaryChecksum) {
-        throw const FirmwareProblem('待发布的文件与清单校验不一致，已停止提交。');
+      if (preview.filename case final filename?) {
+        final target = stagedManifest.entry(preview.change.destination);
+        if (target?.data['md5'] != preview.binaryChecksum ||
+            target?.filename != filename ||
+            firmwareChecksum(await _blob('', 'cyc/$filename', index: index)) !=
+                preview.binaryChecksum) {
+          throw const FirmwareProblem('待发布的文件与清单校验不一致，已停止提交。');
+        }
       }
+      await _verifyIndexPaths(
+        index,
+        preview.revision,
+        preview.files.keys.toSet(),
+        preview.removedPaths,
+      );
       return await _commitTree(index, preview.revision, message);
     } finally {
       await temp.delete(recursive: true);
@@ -1035,9 +1187,10 @@ class FirmwareWorkspace {
   Future<WorkspaceSnapshot> _push(
     String revision,
     Map<EntryKey, FirmwareChange> changes,
-    EntryKey target,
-  ) async {
-    await _pushRevision(revision);
+    EntryKey target, {
+    String? expectedParent,
+  }) async {
+    await _pushRevision(revision, expectedParent: expectedParent);
     await _git(['update-ref', _upstream, revision]);
     await _updateChange(changes, target, null);
     return _snapshot(revision, WorkspaceStatus.current, changes);
@@ -1074,7 +1227,12 @@ class FirmwareWorkspace {
     if (branch == FirmwareBranch.main && !productionConfirmed) {
       throw const FirmwareProblem('请先确认生产发布。');
     }
-    return _push(snapshot.revision, Map.of(snapshot.changes), expected.target);
+    return _push(
+      snapshot.revision,
+      Map.of(snapshot.changes),
+      expected.target,
+      expectedParent: expected.kind.deletes ? snapshot.publishedRevision : null,
+    );
   });
 
   Future<WorkspaceSnapshot> recoverChange(FirmwareChange expected) =>

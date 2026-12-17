@@ -104,6 +104,41 @@ void main() {
     expected: snapshot.changes[target],
   );
 
+  test('editing a variant can rename and date an existing replacement draft', () async {
+    final test = workspace(FirmwareBranch.test);
+    final initial = await test.sync();
+    final staged = await saveFirmware(test, initial);
+    final draft = staged.changes[normal]!;
+    final edited = await test.saveVariant(
+      target: normal,
+      kind: EditKind.update,
+      name: 'Standard',
+      version: '20261128',
+      baseRevision: staged.revision,
+      expected: draft,
+    );
+    final change = edited.changes[normal]!;
+    expect(change.binaryId, draft.binaryId);
+    final preview = await test.preview(change);
+    expect(preview.files['cyc/${draft.filename}'], sample);
+    final published = await test.publish(
+      preview,
+      'Publish renamed variant and replacement',
+      productionConfirmed: false,
+      rollbackConfirmed: false,
+    );
+    expect(published.manifest.entry(normal), isNull);
+    expect(
+      published.manifest.devices['Controller']!['Standard']!.data,
+      {
+        'latest': '20261128',
+        'url': draft.filename,
+        'md5': firmwareChecksum(sample),
+      },
+    );
+    expect(published.manifest.entry(pro)!.data, initial.manifest.entry(pro)!.data);
+  });
+
   Future<String> advanceTest({String? base}) async {
     await git(writer, ['checkout', 'test']);
     if (base != null) await git(writer, ['merge', '--ff-only', base]);
@@ -123,6 +158,202 @@ void main() {
     await git(writer, ['push', remote.path, 'main', 'HEAD:test']);
     return git(writer, ['rev-parse', 'HEAD']);
   }
+
+  test(
+    'renames variants and devices without changing firmware metadata',
+    () async {
+      final main = workspace(FirmwareBranch.main);
+      final initial = await main.sync();
+      const device = (device: 'Controller', variant: null);
+      Future<WorkspaceSnapshot> renameVariant(String name) => main.saveVariant(
+        target: normal,
+        kind: EditKind.update,
+        name: name,
+        version: '20261101',
+        baseRevision: initial.revision,
+        expected: null,
+      );
+      await expectLater(renameVariant('Pro'), throwsA(isA<FirmwareProblem>()));
+      final saved = await renameVariant('Standard');
+      Future<WorkspaceSnapshot> renameDevice() => main.saveStructure(
+        target: device,
+        kind: EditKind.renameDevice,
+        baseRevision: saved.revision,
+        newName: 'New Controller',
+      );
+      await expectLater(renameDevice(), throwsA(isA<FirmwareProblem>()));
+      final variantPreview = await main.preview(saved.changes[normal]!);
+      expect(variantPreview.rollback, isFalse);
+      expect(
+        variantPreview.files.keys,
+        unorderedEquals([manifestPath, checksumPath]),
+      );
+      await main.publish(
+        variantPreview,
+        'Rename variant',
+        productionConfirmed: true,
+        rollbackConfirmed: false,
+      );
+      final deviceDraft = await main.saveStructure(
+        target: device,
+        kind: EditKind.renameDevice,
+        baseRevision: (await main.sync()).revision,
+        newName: 'New Controller',
+      );
+      final reopened = workspace(FirmwareBranch.main);
+      final persisted = (await reopened.sync()).changes[device]!;
+      expect(persisted, deviceDraft.changes[device]);
+      final result = await reopened.publish(
+        await reopened.preview(persisted),
+        'Rename device',
+        productionConfirmed: true,
+        rollbackConfirmed: false,
+      );
+      expect(result.manifest.devices.keys, ['New Controller']);
+      expect(
+        result.manifest.devices['New Controller']!['Standard']!.data,
+        initial.manifest.entry(normal)!.data,
+      );
+      expect(result.binaries.single.objectId, initial.binaries.single.objectId);
+    },
+  );
+
+  test('deletion preserves a shared blob and keeps an empty device when cleanup is off', () async {
+    final test = workspace(FirmwareBranch.test);
+    final initial = await test.sync();
+    final first = await test.saveStructure(
+      target: normal,
+      kind: EditKind.deleteVariant,
+      baseRevision: initial.revision,
+      cleanFirmware: true,
+    );
+    expect(await remoteGit(['rev-parse', 'test']), initial.revision);
+    final preview = await test.preview(first.changes[normal]!);
+    expect(preview.removedPaths, isEmpty);
+    final remaining = await test.publish(
+      preview,
+      'Delete shared variant',
+      productionConfirmed: false,
+      rollbackConfirmed: false,
+    );
+    final last = await test.saveStructure(
+      target: pro,
+      kind: EditKind.deleteVariant,
+      baseRevision: remaining.revision,
+    );
+    final result = await test.publish(
+      await test.preview(last.changes[pro]!),
+      'Delete last variant',
+      productionConfirmed: false,
+      rollbackConfirmed: false,
+    );
+    expect(result.manifest.devices.keys, ['Controller']);
+    expect(result.manifest.devices['Controller'], isEmpty);
+    expect(result.binaries.single.filename, 'sample.bin');
+    expect(result.binaries.single.usage, FirmwareUsage.unused);
+  });
+
+  test('device deletion reviews draft reservations and publishes cleanup atomically', () async {
+    final test = workspace(FirmwareBranch.test);
+    final initial = await test.sync();
+    const device = (device: 'Controller', variant: null);
+    final staged = await test.saveStructure(
+      target: device,
+      kind: EditKind.deleteDevice,
+      baseRevision: initial.revision,
+      cleanFirmware: true,
+    );
+    final deletion = staged.changes[device]!;
+    final approved = await test.preview(deletion);
+    expect(approved.affectedEntries.keys, unorderedEquals(['Normal', 'Pro']));
+    expect(approved.removedPaths, {'cyc/sample.bin'});
+    const other = (device: 'Other', variant: 'Normal');
+    final reserved = await test.saveFirmware(
+      target: other,
+      kind: EditKind.addDevice,
+      version: '20261101',
+      filename: 'sample.bin',
+      binary: Uint8List.fromList([1, 2, 3]),
+      baseRevision: initial.revision,
+      expected: null,
+    );
+    await expectLater(
+      test.publish(
+        approved,
+        'Delete device',
+        productionConfirmed: false,
+        rollbackConfirmed: false,
+      ),
+      throwsA(isA<ReviewRequired>()),
+    );
+    expect((await test.preview(deletion)).removedPaths, isEmpty);
+    await test.discardChange(reserved.changes[other]!);
+    final result = await test.publish(
+      await test.preview(deletion),
+      'Delete device and release blob',
+      productionConfirmed: false,
+      rollbackConfirmed: false,
+    );
+    expect(result.manifest.devices, isEmpty);
+    expect(result.binaries, isEmpty);
+    final diff = await remoteGit([
+      'diff-tree',
+      '--no-commit-id',
+      '--name-status',
+      '-r',
+      'test',
+    ]);
+    expect(
+      diff.split('\n'),
+      unorderedEquals([
+        'M\t$manifestPath',
+        'M\t$checksumPath',
+        'D\tcyc/sample.bin',
+      ]),
+    );
+    expect(await remoteGit(['show', 'test:cyc/old.json']), '{}');
+    expect(await remoteGit(['rev-parse', 'main']), initial.revision);
+  });
+
+  test(
+    'recovers a deletion instead of retrying against a rewound branch',
+    () async {
+      final test = workspace(FirmwareBranch.test);
+      final original = await test.sync();
+      await advanceTest();
+      final upstream = await test.sync();
+      final staged = await test.saveStructure(
+        target: normal,
+        kind: EditKind.deleteVariant,
+        baseRevision: upstream.revision,
+        cleanFirmware: true,
+      );
+      final draft = staged.changes[normal]!;
+      final preview = await test.preview(draft);
+      await remoteGit(['config', 'receive.maxInputSize', '1']);
+      await expectLater(
+        test.publish(
+          preview,
+          'Delete variant',
+          productionConfirmed: false,
+          rollbackConfirmed: false,
+        ),
+        throwsA(isA<FirmwareProblem>()),
+      );
+      await remoteGit(['config', '--unset', 'receive.maxInputSize']);
+      await remoteGit(['update-ref', 'refs/heads/test', original.revision]);
+      final diverged = await test.sync();
+      expect(diverged.status, WorkspaceStatus.diverged);
+      await expectLater(
+        test.retryPush(diverged.pendingPush!, productionConfirmed: false),
+        throwsA(isA<FirmwareProblem>()),
+      );
+      final recovered = await test.recoverChange(diverged.pendingPush!);
+      expect(recovered.changes[normal], draft);
+      expect((await test.preview(draft)).revision, original.revision);
+      expect(await remoteGit(['rev-parse', 'test']), original.revision);
+    },
+  );
 
   test('reselecting the original firmware repairs a corrupt draft', () async {
     final workspaceWithDraft = workspace(FirmwareBranch.test);

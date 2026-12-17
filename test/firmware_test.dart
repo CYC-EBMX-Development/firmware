@@ -57,6 +57,8 @@ void main() {
     version: version,
     baseRevision: 'base',
     pendingCommit: null,
+    newName: null,
+    cleanFirmware: false,
   );
 
   test('updates only the selected entry and computes both checksums', () {
@@ -144,6 +146,8 @@ void main() {
       version: '20260620',
       baseRevision: 'base',
       pendingCommit: null,
+      newName: null,
+      cleanFirmware: false,
     );
     ReleasePreview prepare(FirmwareChange change) => manifest.prepare(
       branch: FirmwareBranch.test,

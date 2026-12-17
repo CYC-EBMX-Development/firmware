@@ -68,9 +68,24 @@ void validateBinaryName(String name) {
   }
 }
 
-enum EditKind { update, addVariant, addDevice }
+enum EditKind {
+  update,
+  addVariant,
+  addDevice,
+  renameDevice,
+  deleteDevice,
+  deleteVariant;
 
-typedef EntryKey = ({String device, String variant});
+  bool get deviceLevel => this == renameDevice || this == deleteDevice;
+  bool get deletes => this == deleteDevice || this == deleteVariant;
+  bool get structural => deviceLevel || deletes;
+}
+
+typedef EntryKey = ({String device, String? variant});
+
+extension EntryKeyLabel on EntryKey {
+  String get label => variant == null ? device : '$device / $variant';
+}
 
 enum FirmwareUsage { inUse, unused, unknown }
 
@@ -119,33 +134,50 @@ typedef FirmwareChange = ({
   String version,
   String baseRevision,
   String? pendingCommit,
+  String? newName,
+  bool cleanFirmware,
 });
 
 extension FirmwareChangeRecord on FirmwareChange {
   static FirmwareChange fromJson(Object? value) {
-    if (value
-        case {
-          'kind': final String kind,
-          'device': final String device,
-          'variant': final String variant,
-          'filename': final String? filename,
-          'binaryId': final String? binaryId,
-          'version': final String version,
-          'baseRevision': final String baseRevision,
-          'pendingCommit': final String? pendingCommit,
-        }
-        when (filename == null && binaryId == null && kind == 'update') ||
-            (filename != null &&
-                binaryId != null &&
-                RegExp(r'^[0-9a-f]{64}$').hasMatch(binaryId))) {
+    if (value case {
+      'kind': final String kind,
+      'device': final String device,
+      'variant': final String? variant,
+      'filename': final String? filename,
+      'binaryId': final String? binaryId,
+      'version': final String version,
+      'baseRevision': final String baseRevision,
+      'pendingCommit': final String? pendingCommit,
+    }) {
+      final operation = EditKind.values.byName(kind);
+      final newName = value['newName'];
+      final cleanFirmware = value['cleanFirmware'];
+      if ((newName != null && newName is! String) ||
+          (cleanFirmware != null && cleanFirmware is! bool) ||
+          operation.deviceLevel != (variant == null) ||
+          (operation == EditKind.renameDevice && newName == null) ||
+          (operation.deletes && newName != null) ||
+          (!operation.deletes && cleanFirmware == true) ||
+          (operation.structural && version.isNotEmpty) ||
+          (filename == null
+              ? binaryId != null ||
+                    (!operation.structural && operation != EditKind.update)
+              : operation.structural ||
+                    binaryId == null ||
+                    !RegExp(r'^[0-9a-f]{64}$').hasMatch(binaryId))) {
+        throw const FormatException('Invalid firmware change');
+      }
       return (
-        kind: EditKind.values.byName(kind),
+        kind: operation,
         target: (device: device, variant: variant),
         filename: filename,
         binaryId: binaryId,
         version: version,
         baseRevision: baseRevision,
         pendingCommit: pendingCommit,
+        newName: newName as String?,
+        cleanFirmware: cleanFirmware == true,
       );
     }
     throw const FormatException('Invalid firmware change');
@@ -160,7 +192,30 @@ extension FirmwareChangeRecord on FirmwareChange {
     'version': version,
     'baseRevision': baseRevision,
     'pendingCommit': pendingCommit,
+    if (newName != null) 'newName': newName,
+    if (cleanFirmware) 'cleanFirmware': true,
   };
+
+  EntryKey get destination => (
+    device: kind == EditKind.renameDevice ? newName! : target.device,
+    variant: kind == EditKind.renameDevice ? null : newName ?? target.variant,
+  );
+
+  bool conflictsWith(FirmwareChange other) {
+    for (final first in [target, destination]) {
+      for (final second in [other.target, other.destination]) {
+        if (first.device == second.device &&
+            (first.variant == second.variant ||
+                first.variant == null ||
+                second.variant == null ||
+                kind == EditKind.addDevice ||
+                other.kind == EditKind.addDevice)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   FirmwareChange revise({String? version, String? commit}) => (
     kind: kind,
@@ -170,6 +225,8 @@ extension FirmwareChangeRecord on FirmwareChange {
     version: version ?? this.version,
     baseRevision: baseRevision,
     pendingCommit: commit,
+    newName: newName,
+    cleanFirmware: cleanFirmware,
   );
 }
 
@@ -213,7 +270,10 @@ class FirmwareManifest {
     required FirmwareChange change,
   }) {
     final target = change.target;
-    if (target.device.trim().isEmpty || target.variant.trim().isEmpty) {
+    if (target.device.trim().isEmpty ||
+        (target.variant?.trim().isEmpty ?? false) ||
+        (change.newName?.trim().isEmpty ?? false) ||
+        change.kind.deviceLevel != (target.variant == null)) {
       throw const FirmwareProblem('设备名和变体名不能为空。');
     }
     final previous = entry(target);
@@ -222,18 +282,34 @@ class FirmwareManifest {
       EditKind.update => previous != null,
       EditKind.addVariant => deviceExists && previous == null,
       EditKind.addDevice => !deviceExists,
+      EditKind.renameDevice || EditKind.deleteDevice => deviceExists,
+      EditKind.deleteVariant => previous != null,
     };
     if (!validTarget) {
       throw const FirmwareProblem('设备或变体不存在，或已被其他人新增。请重新选择目标。');
     }
+    if (change.newName != null) {
+      final destination = change.destination;
+      if (destination == target ||
+          (change.kind.deviceLevel
+              ? devices.containsKey(destination.device)
+              : entry(destination) != null)) {
+        throw const FirmwareProblem('新名称与现有设备或变体重复。');
+      }
+    }
+    if (change.kind.structural) return (previous: previous, rollback: false);
     if (!validVersion(change.version)) {
       throw const FirmwareProblem('请选择有效的版本日期（YYYYMMDD）。');
     }
-    if (change.filename == null && change.version == previous?.version) {
+    final dateOrFileChanged =
+        change.filename != null || change.version != previous?.version;
+    if (!dateOrFileChanged && change.newName == null) {
       throw const FirmwareProblem('版本日期没有变化，无需上传。');
     }
     final rollback =
-        previous != null && change.version.compareTo(previous.version) <= 0;
+        previous != null &&
+        dateOrFileChanged &&
+        change.version.compareTo(previous.version) <= 0;
     if (rollback && branch == FirmwareBranch.main) {
       throw FirmwareProblem('main 的版本日期必须晚于 ${previous.version}。');
     }
@@ -251,6 +327,40 @@ class FirmwareManifest {
       branch: branch,
       change: change,
     );
+    final document = {
+      for (final device in devices.entries)
+        device.key: {
+          for (final variant in device.value.entries)
+            variant.key: variant.value.data,
+        },
+    };
+    final target = change.target;
+    final destination = change.destination;
+    if (change.kind.structural) {
+      final affectedEntries = <String, FirmwareEntry>{
+        if (target.variant case final variant?)
+          variant: previous!
+        else
+          ...devices[target.device]!,
+      };
+      if (change.kind.deviceLevel) {
+        final variants = document.remove(target.device)!;
+        if (!change.kind.deletes) document[destination.device] = variants;
+      } else {
+        document[target.device]!.remove(target.variant);
+      }
+      return ReleasePreview(
+        branch: branch,
+        revision: revision,
+        change: change,
+        filename: null,
+        previous: previous,
+        rollback: false,
+        binaryChecksum: null,
+        files: _manifestFiles(document),
+        affectedEntries: affectedEntries,
+      );
+    }
     if (binary == null
         ? change.filename != null || previous == null
         : change.filename == null) {
@@ -262,13 +372,6 @@ class FirmwareManifest {
       throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
     }
 
-    final document = {
-      for (final device in devices.entries)
-        device.key: {
-          for (final variant in device.value.entries)
-            variant.key: variant.value.data,
-        },
-    };
     final binaryChecksum = binary == null
         ? previous!.data['md5'] as String
         : firmwareChecksum(binary);
@@ -278,9 +381,8 @@ class FirmwareManifest {
       if (binary != null) ...{'url': filename, 'md5': binaryChecksum},
     };
     if (binary != null) next.remove('updateInfoFile');
-    (document[change.target.device] ??= {})[change.target.variant] = next;
-    final contents = const JsonEncoder.withIndent('  ').convert(document);
-    final manifest = utf8.encode(_newline ? '$contents\n' : contents);
+    if (destination != target) document[target.device]?.remove(target.variant);
+    (document[destination.device] ??= {})[destination.variant!] = next;
     return ReleasePreview(
       branch: branch,
       revision: revision,
@@ -291,15 +393,23 @@ class FirmwareManifest {
       binaryChecksum: binaryChecksum,
       files: {
         if (binary != null && includeBinary) 'cyc/$filename': binary,
-        manifestPath: manifest,
-        checksumPath: ascii.encode(firmwareChecksum(manifest)),
+        ..._manifestFiles(document),
       },
     );
+  }
+
+  Map<String, List<int>> _manifestFiles(Map<String, Object?> document) {
+    final contents = const JsonEncoder.withIndent('  ').convert(document);
+    final manifest = utf8.encode(_newline ? '$contents\n' : contents);
+    return {
+      manifestPath: manifest,
+      checksumPath: ascii.encode(firmwareChecksum(manifest)),
+    };
   }
 }
 
 class ReleasePreview {
-  const ReleasePreview({
+  ReleasePreview({
     required this.branch,
     required this.revision,
     required this.change,
@@ -308,18 +418,24 @@ class ReleasePreview {
     required this.rollback,
     required this.binaryChecksum,
     required this.files,
+    this.affectedEntries = const {},
   });
 
   final FirmwareBranch branch;
   final String revision;
   final FirmwareChange change;
-  final String filename;
+  final String? filename;
   final FirmwareEntry? previous;
   final bool rollback;
-  final String binaryChecksum;
+  final String? binaryChecksum;
   final Map<String, List<int>> files;
+  final Map<String, FirmwareEntry> affectedEntries;
+  final Set<String> removedPaths = {};
 
   String get suggestedMessage =>
-      'chore(firmware): 更新 ${change.target.device} / ${change.target.variant} '
-      '${change.binaryId == null ? '版本日期为' : '固件至'} ${change.version}';
+      'chore(firmware): ${switch (change.kind) {
+        EditKind.deleteDevice || EditKind.deleteVariant => '删除 ${change.target.label}',
+        _ when change.newName != null => '编辑 ${change.target.label} → ${change.destination.label}',
+        _ => '更新 ${change.target.label} ${change.binaryId == null ? '版本日期为' : '固件至'} ${change.version}',
+      }}';
 }

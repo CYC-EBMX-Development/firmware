@@ -371,7 +371,8 @@ void main() {
       await tester.enterText(field, '20261127');
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(saved, (version: '20261127', filename: null));
+      expect(saved?.version, '20261127');
+      expect(saved?.filename, isNull);
     },
   );
 
@@ -523,8 +524,19 @@ void main() {
         final row = tester.widget<FirmwareEntryRow>(
           find.byType(FirmwareEntryRow),
         );
-        expect(row.onFirmware, isNull);
-        expect(row.onDate, isNull);
+        expect(row.onEdit, isNull);
+        expect(row.onDelete, isNull);
+        await tester.tap(find.text('Controller'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        await tester.tap(find.text('Normal'));
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(AlertDialog, 'Controller / Normal'),
+          findsOneWidget,
+        );
+        await tester.tap(find.widgetWithText(TextButton, '关闭'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('固件库').first);
         await tester.pumpAndSettle();
         expect(find.text('archived.bin'), findsOneWidget);
@@ -647,6 +659,93 @@ void main() {
   );
 
   testWidgets(
+    'the unified variant editor can rename without changing the production date or firmware',
+    (tester) async {
+      FirmwareVersionSelection? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<FirmwareVersionSelection>(
+                    context: context,
+                    builder: (_) => const FirmwareVersionDialog(
+                      variantName: 'Normal',
+                      version: '20261101',
+                      productionVersion: '20261101',
+                      currentFilename: 'sample.bin',
+                      allowUnchangedDate: true,
+                    ),
+                  );
+                },
+                child: const Text('打开编辑'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开编辑'));
+      await tester.pumpAndSettle();
+      expect(find.text('保留的固件：sample.bin'), findsOneWidget);
+      expect(find.text('选择替换固件'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '变体名称'),
+        'Standard',
+      );
+      await tester.tap(find.text('保存草稿'));
+      await tester.pumpAndSettle();
+      expect(result?.variantName, 'Standard');
+      expect(result?.version, '20261101');
+      expect(result?.replacement, isNull);
+    },
+  );
+
+  testWidgets(
+    'device deletion shows affected entries, defaults to cleanup, and distinguishes cancel from opt-out',
+    (tester) async {
+      bool? result = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<bool>(
+                    context: context,
+                    builder: (_) => const FirmwareEntryDeletionDialog(
+                      target: (device: 'Controller', variant: null),
+                      entries: {
+                        'Normal': FirmwareEntry({'url': 'sample.bin'}),
+                      },
+                    ),
+                  );
+                },
+                child: const Text('打开删除确认'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final open = find.text('打开删除确认');
+      final cleanup = find.widgetWithText(CheckboxListTile, '同时清理不再引用的固件');
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text('Normal：sample.bin'), findsOneWidget);
+      expect(tester.widget<CheckboxListTile>(cleanup).value, isTrue);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      await tester.tap(cleanup);
+      await tester.tap(find.text('保存删除草稿'));
+      await tester.pumpAndSettle();
+      expect(result, isFalse);
+    },
+  );
+
+  testWidgets(
     'a changed row shows the pending values and acts on that row at narrow widths',
     (tester) async {
       const change = (
@@ -657,6 +756,8 @@ void main() {
         version: '20261126',
         baseRevision: 'old',
         pendingCommit: null,
+        newName: null,
+        cleanFirmware: false,
       );
       const entry = FirmwareEntry({
         'url': 'previous-firmware-filename-that-wraps-in-a-narrow-window.bin',
@@ -675,13 +776,14 @@ void main() {
                     ('Pro', null),
                   ])
                     FirmwareEntryRow(
+                      device: 'Controller',
                       variant: variant,
                       current: entry,
                       change: pending,
                       status: WorkspaceStatus.current,
                       outOfDate: false,
-                      onFirmware: () => actions.add('firmware $variant'),
-                      onDate: () => actions.add('date $variant'),
+                      onEdit: () => actions.add('edit $variant'),
+                      onDelete: () => actions.add('delete $variant'),
                       onPublish: () => actions.add('publish $variant'),
                       onDiscard: () => actions.add('discard $variant'),
                     ),
@@ -693,24 +795,40 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('未发布'), findsOneWidget);
-      expect(find.text('待发布：20261126 · new.bin'), findsOneWidget);
-      expect(find.text('修改固件'), findsNWidgets(2));
-      expect(find.text('修改日期'), findsNWidgets(2));
-      for (final (label, last) in [
-        ('修改固件', false),
-        ('修改日期', true),
-        ('上传', false),
-        ('撤销更改', false),
-      ]) {
-        final button = last ? find.text(label).last : find.text(label).first;
+      expect(find.text('草稿 · 未发布'), findsOneWidget);
+      expect(find.text('版本日期：20261125 → 20261126'), findsOneWidget);
+      expect(
+        find.text('固件文件：${entry.filename} → new.bin'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('变体名称：'), findsNothing);
+      await tester.tap(find.text('Normal'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(entry.filename, findRichText: true),
+        findsWidgets,
+      );
+      expect(actions, isEmpty);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, '编辑').first);
+      expect(actions, ['edit Normal']);
+      final menu = find.byTooltip('更多操作').last;
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(PopupMenuItem, '编辑'), findsNothing);
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      for (final label in ['上传', '撤销更改']) {
+        final button = find.text(label).first;
         await tester.ensureVisible(button);
         await tester.pumpAndSettle();
         await tester.tap(button);
       }
       expect(actions, [
-        'firmware Normal',
-        'date Pro',
+        'edit Normal',
+        'delete Pro',
         'publish Normal',
         'discard Normal',
       ]);
@@ -728,6 +846,8 @@ void main() {
         version: '20261126',
         baseRevision: 'old',
         pendingCommit: null,
+        newName: null,
+        cleanFirmware: false,
       );
       final notices = FirmwareNotices();
       await tester.pumpWidget(
@@ -739,13 +859,14 @@ void main() {
                 children: [
                   Text('本地快照'),
                   FirmwareEntryRow(
+                    device: 'Controller',
                     variant: 'Normal',
                     current: null,
                     change: change,
                     status: WorkspaceStatus.current,
                     outOfDate: false,
-                    onFirmware: null,
-                    onDate: null,
+                    onEdit: null,
+                    onDelete: null,
                     onPublish: null,
                     onDiscard: null,
                   ),
@@ -852,7 +973,8 @@ void main() {
       await tester.enterText(date, '20261129');
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(selected, (version: '20261129', filename: 'renamed-261128.bin'));
+      expect(selected?.version, '20261129');
+      expect(selected?.filename, 'renamed-261128.bin');
     },
   );
 }

@@ -227,7 +227,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     if (!mounted) return;
     final scope = [
       if (_identity != null) _branch.label,
-      if (target != null) '${target.device} / ${target.variant}',
+      if (target != null) target.label,
     ];
     _notices.show((
       kind: kind,
@@ -484,35 +484,17 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       ) ??
       false;
 
-  Future<void> _chooseBinary(
-    EditKind kind, {
-    String? device,
-    EntryKey? target,
-  }) => _run(() async {
+  Future<void> _chooseBinary(EditKind kind, {String? device}) => _run(() async {
     final snapshot = _snapshot!;
-    final selected =
-        target ??
-        await showDialog<EntryKey>(
-          context: context,
-          builder: (context) =>
-              _NewTargetDialog(device: device, snapshot: snapshot),
-        );
+    final selected = await showDialog<EntryKey>(
+      context: context,
+      builder: (context) =>
+          _NewTargetDialog(device: device, snapshot: snapshot),
+    );
     if (selected == null || !mounted) return;
     final expected = snapshot.changes[selected];
-    final picked = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'Firmware .bin', extensions: ['bin']),
-      ],
-    );
+    final picked = await _pickFirmware();
     if (picked == null || !mounted) return;
-    if (!picked.name.toLowerCase().endsWith('.bin')) {
-      throw const FirmwareProblem('请选择 .bin 固件文件。');
-    }
-    final length = await picked.length();
-    if (length == 0 || length > maxBinaryBytes) {
-      throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
-    }
-    if (!mounted) return;
     final selection = await showDialog<FirmwareVersionSelection>(
       context: context,
       builder: (_) => FirmwareVersionDialog(
@@ -535,33 +517,92 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       baseRevision: snapshot.revision,
       expected: expected,
     );
-  }, target: target);
+  });
 
-  Future<void> _editVersion(EntryKey target) => _run(() async {
+  Future<void> _editVariant(EntryKey target) => _run(() async {
     final snapshot = _snapshot!;
     final expected = snapshot.changes[target];
-    final current = snapshot.manifest.entry(target)?.version;
+    final current = snapshot.manifest.entry(target);
     final selection = await showDialog<FirmwareVersionSelection>(
       context: context,
       builder: (_) => FirmwareVersionDialog(
-        version: expected?.version ?? current!,
-        productionVersion: _branch == FirmwareBranch.main ? current : null,
+        version: expected?.version ?? current!.version,
+        variantName: expected?.newName ?? target.variant!,
+        currentFilename: expected?.filename ?? current?.filename,
+        productionVersion: _branch == FirmwareBranch.main
+            ? current?.version
+            : null,
         allowUnchangedDate: expected?.binaryId == null,
       ),
     );
     if (selection == null || !mounted) return;
-    _snapshot = await _workspace.saveDate(
+    final picked = selection.replacement;
+    _snapshot = await _workspace.saveVariant(
       target: target,
+      kind: expected?.kind ?? EditKind.update,
+      name: selection.variantName!,
       version: selection.version,
+      replacement: picked == null
+          ? null
+          : (filename: selection.filename!, bytes: await picked.readAsBytes()),
       baseRevision: snapshot.revision,
       expected: expected,
+    );
+  }, target: target);
+
+  void _requireNoAffectedDrafts(WorkspaceSnapshot snapshot, EntryKey target) {
+    if (snapshot.changes.keys.any(
+      (key) =>
+          key.device == target.device &&
+          (target.variant == null ||
+              key.variant == null ||
+              key.variant == target.variant),
+    )) {
+      throw const FirmwareProblem('请先上传或撤销受影响条目的草稿。');
+    }
+  }
+
+  Future<void> _renameDevice(EntryKey target) => _run(() async {
+    final snapshot = _snapshot!;
+    _requireNoAffectedDrafts(snapshot, target);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _DeviceNameDialog(name: target.device),
+    );
+    if (name == null || !mounted) return;
+    _snapshot = await _workspace.saveStructure(
+      target: target,
+      kind: EditKind.renameDevice,
+      baseRevision: snapshot.revision,
+      newName: name,
+    );
+  }, target: target);
+
+  Future<void> _deleteEntry(EntryKey target) => _run(() async {
+    final snapshot = _snapshot!;
+    _requireNoAffectedDrafts(snapshot, target);
+    final variant = target.variant;
+    final entries = variant == null
+        ? snapshot.manifest.devices[target.device]!
+        : {variant: snapshot.manifest.entry(target)!};
+    final clean = await showDialog<bool>(
+      context: context,
+      builder: (_) =>
+          FirmwareEntryDeletionDialog(target: target, entries: entries),
+    );
+    if (clean == null || !mounted) return;
+    _snapshot = await _workspace.saveStructure(
+      target: target,
+      kind: variant == null ? EditKind.deleteDevice : EditKind.deleteVariant,
+      baseRevision: snapshot.revision,
+      cleanFirmware: clean,
     );
   }, target: target);
 
   Future<void> _discard(FirmwareChange change) => _run(() async {
     if (await _confirm(
       '撤销此条目的更改？',
-      '${change.target.device} / ${change.target.variant} 的未发布改动将被移除，其他条目不受影响。',
+      '${change.target.label} 的未发布改动将被移除，其他条目不受影响。',
       '撤销更改',
     )) {
       _snapshot = await _workspace.discardChange(change);
@@ -590,7 +631,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       if (change.pendingCommit != null) {
         if (!await _confirm(
           _branch == FirmwareBranch.main ? '重试生产发布？' : '重试推送？',
-          '将 ${change.target.device} / ${change.target.variant} 的现有提交推送到 ${_branch.label}，不会重新提交。',
+          '将 ${change.target.label} 的现有提交推送到 ${_branch.label}，不会重新提交。',
           '重试推送',
         )) {
           return;
@@ -612,7 +653,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
         if (_branch == FirmwareBranch.main &&
             !await _confirm(
               '确认发布到 main（生产）？',
-              '${change.target.device} / ${change.target.variant} 将发布版本 ${change.version} 到生产环境。',
+              '将 ${_changeSummary(change)} 发布到生产环境。',
               '发布到生产',
             )) {
           return;
@@ -961,74 +1002,241 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       children: [
         if (devices.isEmpty) const ListTile(title: Text('此分支没有设备，可先新增设备。')),
         for (final device in devices)
-          Card.outlined(
-            margin: const EdgeInsets.only(bottom: 12),
-            color: colors.surfaceContainerLowest,
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.dns_outlined),
-                  title: Text(
-                    device,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  trailing: snapshot.manifest.devices.containsKey(device)
-                      ? TextButton.icon(
-                          onPressed: canEdit
-                              ? () => _chooseBinary(
-                                  EditKind.addVariant,
-                                  device: device,
-                                )
-                              : null,
-                          icon: const Icon(Icons.add),
-                          label: const Text('新增变体'),
-                        )
-                      : null,
-                ),
-                const Divider(height: 1, indent: 12, endIndent: 12),
-                const SizedBox(height: 8),
-                for (final variant in {
-                  ...?snapshot.manifest.devices[device]?.keys,
-                  for (final target in snapshot.changes.keys)
-                    if (target.device == device) target.variant,
-                })
-                  _row(snapshot, (device: device, variant: variant), canEdit),
-              ],
-            ),
-          ),
+          _deviceCard(snapshot, device, canEdit, colors),
       ],
     );
   }
 
+  Widget _deviceCard(
+    WorkspaceSnapshot snapshot,
+    String device,
+    bool canEdit,
+    ColorScheme colors,
+  ) {
+    final EntryKey target = (device: device, variant: null);
+    final change = snapshot.changes[target];
+    final entries = snapshot.manifest.devices[device];
+    final canManage = canEdit && entries != null && change == null;
+    final variants = {
+      ...?entries?.keys,
+      for (final key in snapshot.changes.keys)
+        if (key.device == device && key.variant != null) key.variant!,
+    };
+    return Card.outlined(
+      key: ValueKey(target),
+      margin: const EdgeInsets.only(bottom: 12),
+      color: colors.surfaceContainerLowest,
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.dns_outlined),
+            title: Text(
+              device,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (entries != null)
+                  TextButton.icon(
+                    onPressed: canManage
+                        ? () =>
+                              _chooseBinary(EditKind.addVariant, device: device)
+                        : null,
+                    icon: const Icon(Icons.add),
+                    label: const Text('新增变体'),
+                  ),
+                _EntryActions(
+                  onEdit: canManage ? () => _renameDevice(target) : null,
+                  onDelete: canManage ? () => _deleteEntry(target) : null,
+                ),
+              ],
+            ),
+          ),
+          if (change != null)
+            _DraftPanel(
+              status: _draftStatus(snapshot, change),
+              fields: [
+                if (change.kind.deletes) ...[
+                  '删除设备：$device',
+                  '同时删除 ${variants.length} 个变体',
+                ] else
+                  '设备名称：$device → ${change.destination.device}',
+              ],
+              outOfDate:
+                  change.pendingCommit == null &&
+                  change.baseRevision != snapshot.revision,
+              onPublish: _canPublish(change, canEdit)
+                  ? () => _publish(change)
+                  : null,
+              onDiscard: canEdit ? () => _discard(change) : null,
+            ),
+          const Divider(height: 1, indent: 12, endIndent: 12),
+          const SizedBox(height: 8),
+          if (variants.isEmpty) const ListTile(title: Text('暂无变体')),
+          for (final variant in variants)
+            _row(snapshot, (
+              device: device,
+              variant: variant,
+            ), canEdit && change == null),
+        ],
+      ),
+    );
+  }
+
+  WorkspaceStatus _draftStatus(
+    WorkspaceSnapshot snapshot,
+    FirmwareChange? change,
+  ) =>
+      change?.pendingCommit == null ? WorkspaceStatus.current : snapshot.status;
+
+  bool _canPublish(FirmwareChange change, bool canEdit) =>
+      !_busy &&
+      _identity != null &&
+      (change.pendingCommit != null ||
+          (canEdit &&
+              _synced &&
+              (change.kind.structural || validVersion(change.version))));
+
   Widget _row(WorkspaceSnapshot snapshot, EntryKey target, bool canEdit) {
     final change = snapshot.changes[target];
-    final pending = change?.pendingCommit != null;
+    final current = snapshot.manifest.entry(target);
     return FirmwareEntryRow(
       key: ValueKey(target),
-      variant: target.variant,
-      current: snapshot.manifest.entry(target),
+      device: target.device,
+      variant: target.variant!,
+      current: current,
       change: change,
-      status: pending
-          ? snapshot.status == WorkspaceStatus.diverged
-                ? WorkspaceStatus.diverged
-                : WorkspaceStatus.pendingPush
-          : WorkspaceStatus.current,
+      status: _draftStatus(snapshot, change),
       outOfDate:
           change != null &&
-          !pending &&
+          change.pendingCommit == null &&
           change.baseRevision != snapshot.revision,
-      onFirmware: canEdit
-          ? () => _chooseBinary(EditKind.update, target: target)
+      onEdit: canEdit && change?.kind.deletes != true
+          ? () => _editVariant(target)
           : null,
-      onDate: canEdit ? () => _editVersion(target) : null,
+      onDelete: canEdit && current != null && change?.kind.deletes != true
+          ? () => _deleteEntry(target)
+          : null,
       onDiscard: canEdit && change != null ? () => _discard(change) : null,
-      onPublish:
-          !_busy &&
-              _identity != null &&
-              change != null &&
-              (pending || (canEdit && _synced && validVersion(change.version)))
+      onPublish: change != null && _canPublish(change, canEdit)
           ? () => _publish(change)
           : null,
+    );
+  }
+}
+
+Future<void> _showEntryDetails(
+  BuildContext context,
+  EntryKey target,
+  List<String> fields,
+) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: Text(target.label),
+    scrollable: true,
+    content: SelectableText(fields.join('\n')),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('关闭'),
+      ),
+    ],
+  ),
+);
+
+String _changeSummary(FirmwareChange change) => switch (change.kind) {
+  _ when change.kind.deletes => '删除 ${change.target.label}',
+  EditKind.renameDevice =>
+    '${change.target.device} → ${change.destination.device}',
+  _ => '${change.destination.label} 的版本 ${change.version}',
+};
+
+String _draftStatusLabel(WorkspaceStatus status) => switch (status) {
+  WorkspaceStatus.current => '未发布',
+  WorkspaceStatus.pendingPush => '待推送',
+  WorkspaceStatus.diverged => '需恢复',
+};
+
+class _EntryActions extends StatelessWidget {
+  const _EntryActions({this.onEdit, this.onDelete});
+
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      TextButton(onPressed: onEdit, child: const Text('编辑')),
+      PopupMenuButton<void>(
+        tooltip: '更多操作',
+        enabled: onDelete != null,
+        itemBuilder: (_) => [
+          PopupMenuItem<void>(onTap: onDelete, child: const Text('删除')),
+        ],
+      ),
+    ],
+  );
+}
+
+class _DraftPanel extends StatelessWidget {
+  const _DraftPanel({
+    required this.status,
+    required this.fields,
+    required this.outOfDate,
+    this.onPublish,
+    this.onDiscard,
+  });
+
+  final WorkspaceStatus status;
+  final List<String> fields;
+  final bool outOfDate;
+  final VoidCallback? onPublish;
+  final VoidCallback? onDiscard;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: theme.colorScheme.onSecondaryContainer),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            Text(
+              '草稿 · ${_draftStatusLabel(status)}',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            for (final field in fields) Text(field),
+            if (outOfDate) const Text('分支已更新，上传前请检查当前值。'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                FilledButton(
+                  onPressed: onPublish,
+                  child: Text(switch (status) {
+                    WorkspaceStatus.current => '上传',
+                    WorkspaceStatus.pendingPush => '重试推送',
+                    WorkspaceStatus.diverged => '恢复改动',
+                  }),
+                ),
+                if (status == WorkspaceStatus.current)
+                  TextButton(onPressed: onDiscard, child: const Text('撤销更改')),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1036,24 +1244,26 @@ class _FirmwareHomeState extends State<FirmwareHome> {
 class FirmwareEntryRow extends StatelessWidget {
   const FirmwareEntryRow({
     super.key,
+    required this.device,
     required this.variant,
     required this.current,
     required this.change,
     required this.status,
     required this.outOfDate,
-    required this.onFirmware,
-    required this.onDate,
+    required this.onEdit,
+    required this.onDelete,
     required this.onDiscard,
     required this.onPublish,
   });
 
+  final String device;
   final String variant;
   final FirmwareEntry? current;
   final FirmwareChange? change;
   final WorkspaceStatus status;
   final bool outOfDate;
-  final VoidCallback? onFirmware;
-  final VoidCallback? onDate;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
   final VoidCallback? onDiscard;
   final VoidCallback? onPublish;
 
@@ -1062,79 +1272,73 @@ class FirmwareEntryRow extends StatelessWidget {
     final theme = Theme.of(context);
     final changed = change;
     final entry = current;
-    final statusLabel = switch (status) {
-      WorkspaceStatus.current => '未发布',
-      WorkspaceStatus.pendingPush => '待推送',
-      WorkspaceStatus.diverged => '需恢复',
-    };
-    final action = switch (status) {
-      WorkspaceStatus.current => '上传',
-      WorkspaceStatus.pendingPush => '重试推送',
-      WorkspaceStatus.diverged => '恢复改动',
-    };
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: changed == null ? null : theme.colorScheme.secondaryContainer,
-      ),
+    final publishedFields = [
+      if (entry != null) ...['版本日期：${entry.version}', '固件文件：${entry.filename}'],
+    ];
+    final draftFields = [
+      if (changed != null) ...[
+        if (changed.kind.deletes)
+          '删除变体：$variant'
+        else if (entry == null) ...[
+          '新增变体：${changed.newName ?? variant}',
+          '版本日期：${changed.version}',
+          if (changed.filename case final filename?) '固件文件：$filename',
+        ] else ...[
+          if (changed.newName case final name?) '变体名称：$variant → $name',
+          if (changed.version != entry.version)
+            '版本日期：${entry.version} → ${changed.version}',
+          if (changed.filename case final filename?
+              when filename != entry.filename)
+            '固件文件：${entry.filename} → $filename',
+        ],
+      ],
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(variant, style: theme.textTheme.titleSmall),
-              if (changed != null)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ExcludeSemantics(
-                      child: Icon(
-                        Icons.circle,
-                        size: 8,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(statusLabel),
-                  ],
-                ),
-            ],
-          ),
-          if (entry != null)
-            Text(
-              '${changed == null ? '' : '当前：'}${entry.version} · ${entry.filename}',
+          ListTile(
+            title: Text(
+              variant,
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
             ),
+            subtitle: publishedFields.isEmpty
+                ? null
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final field in publishedFields)
+                        Text(
+                          field,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+            onTap: () => _showEntryDetails(
+              context,
+              (device: device, variant: variant),
+              [
+                if (publishedFields.isNotEmpty) ...['已发布', ...publishedFields],
+                if (changed != null) ...[
+                  '草稿 · ${_draftStatusLabel(status)}',
+                  ...draftFields,
+                ],
+              ],
+            ),
+            trailing: _EntryActions(onEdit: onEdit, onDelete: onDelete),
+          ),
           if (changed != null)
-            Text(
-              '待发布：${changed.version.isEmpty ? '请填写日期' : changed.version}'
-              ' · ${changed.filename ?? entry?.filename ?? '固件不可用'}',
+            _DraftPanel(
+              status: status,
+              fields: draftFields,
+              outOfDate: outOfDate,
+              onPublish: onPublish,
+              onDiscard: onDiscard,
             ),
-          if (outOfDate) const Text('分支已更新，上传前请检查当前值。'),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (status == WorkspaceStatus.current) ...[
-                OutlinedButton(
-                  onPressed: onFirmware,
-                  child: const Text('修改固件'),
-                ),
-                OutlinedButton(onPressed: onDate, child: const Text('修改日期')),
-              ],
-              if (changed != null) ...[
-                FilledButton(onPressed: onPublish, child: Text(action)),
-                if (changed.pendingCommit == null)
-                  TextButton(onPressed: onDiscard, child: const Text('撤销更改')),
-              ],
-            ],
-          ),
         ],
       ),
     );
@@ -1649,7 +1853,135 @@ class _NewTargetDialogState extends State<_NewTargetDialog> {
   );
 }
 
-typedef FirmwareVersionSelection = ({String version, String? filename});
+Future<XFile?> _pickFirmware() async {
+  final file = await openFile(
+    acceptedTypeGroups: const [
+      XTypeGroup(label: 'Firmware .bin', extensions: ['bin']),
+    ],
+  );
+  if (file == null) return null;
+  if (!file.name.toLowerCase().endsWith('.bin')) {
+    throw const FirmwareProblem('请选择 .bin 固件文件。');
+  }
+  final length = await file.length();
+  if (length == 0 || length > maxBinaryBytes) {
+    throw const FirmwareProblem('固件必须为非空 .bin 文件，且不能超过 100 MiB。');
+  }
+  return file;
+}
+
+class _DeviceNameDialog extends StatefulWidget {
+  const _DeviceNameDialog({required this.name});
+
+  final String name;
+
+  @override
+  State<_DeviceNameDialog> createState() => _DeviceNameDialogState();
+}
+
+class _DeviceNameDialogState extends State<_DeviceNameDialog> {
+  late final _name = TextEditingController(text: widget.name);
+  final _form = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (_form.currentState!.validate()) {
+      Navigator.pop(context, _name.text.trim());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('编辑设备'),
+    content: Form(
+      key: _form,
+      child: TextFormField(
+        controller: _name,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: '设备名称'),
+        validator: (value) => value!.trim().isEmpty ? '请输入设备名称' : null,
+        onFieldSubmitted: (_) => _save(),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('保存草稿')),
+    ],
+  );
+}
+
+class FirmwareEntryDeletionDialog extends StatefulWidget {
+  const FirmwareEntryDeletionDialog({
+    super.key,
+    required this.target,
+    required this.entries,
+  });
+
+  final EntryKey target;
+  final Map<String, FirmwareEntry> entries;
+
+  @override
+  State<FirmwareEntryDeletionDialog> createState() =>
+      _FirmwareEntryDeletionDialogState();
+}
+
+class _FirmwareEntryDeletionDialogState
+    extends State<FirmwareEntryDeletionDialog> {
+  bool _clean = true;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.target.variant == null ? '删除设备？' : '删除变体？'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.target.label,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        if (widget.target.variant == null)
+          Text('将同时删除 ${widget.entries.length} 个变体。'),
+        for (final entry in widget.entries.entries)
+          Text('${entry.key}：${entry.value.filename}'),
+        const Text('先保存为草稿；预览并上传后才生效。'),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _clean,
+          onChanged: (value) => setState(() => _clean = value!),
+          title: const Text('同时清理不再引用的固件'),
+          subtitle: const Text('仍被引用或无法确认的文件会保留，具体结果见上传预览。'),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _clean),
+        child: const Text('保存删除草稿'),
+      ),
+    ],
+  );
+}
+
+typedef FirmwareVersionSelection = ({
+  String version,
+  String? filename,
+  String? variantName,
+  XFile? replacement,
+});
 
 class FirmwareVersionDialog extends StatefulWidget {
   const FirmwareVersionDialog({
@@ -1658,49 +1990,90 @@ class FirmwareVersionDialog extends StatefulWidget {
     this.filename,
     this.productionVersion,
     this.allowUnchangedDate = false,
+    this.variantName,
+    this.currentFilename,
   });
   final String version;
   final String? filename;
   final String? productionVersion;
   final bool allowUnchangedDate;
+  final String? variantName;
+  final String? currentFilename;
 
   @override
   State<FirmwareVersionDialog> createState() => _VersionDialogState();
 }
 
 class _VersionDialogState extends State<FirmwareVersionDialog> {
-  late final _filename = widget.filename == null
-      ? null
-      : TextEditingController(text: widget.filename);
+  late final _filename = TextEditingController(text: widget.filename);
+  late final _variant = TextEditingController(text: widget.variantName);
   late final _controller = TextEditingController(
     text: widget.version.isNotEmpty
         ? widget.version
         : versionFromFilename(widget.filename ?? ''),
   );
   final _form = GlobalKey<FormState>();
+  XFile? _replacement;
+  bool _picking = false;
+  String? _fileProblem;
 
   @override
   void dispose() {
-    _filename?.dispose();
+    _filename.dispose();
+    _variant.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   void _save() {
-    if (_form.currentState!.validate()) {
+    if (!_picking && _form.currentState!.validate()) {
       Navigator.pop(context, (
         version: _controller.text,
-        filename: _filename?.text,
+        filename: widget.filename != null || _replacement != null
+            ? _filename.text
+            : null,
+        variantName: widget.variantName == null ? null : _variant.text.trim(),
+        replacement: _replacement,
       ));
+    }
+  }
+
+  Future<void> _selectFirmware() async {
+    setState(() {
+      _picking = true;
+      _fileProblem = null;
+    });
+    try {
+      final file = await _pickFirmware();
+      if (file == null || !mounted) return;
+      _replacement = file;
+      _filename.text = file.name;
+    } on FirmwareProblem catch (error) {
+      _fileProblem = error.message;
+    } on FileSystemException catch (error) {
+      _fileProblem = '无法读取固件：${error.message}';
+    } on PlatformException catch (error) {
+      _fileProblem = '无法选择固件（${error.code}）。';
+    } finally {
+      if (mounted) setState(() => _picking = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final filename = _filename;
+    final editing = widget.variantName != null;
+    final filename = widget.filename != null || _replacement != null
+        ? _filename
+        : null;
     final detected = versionFromFilename(filename?.text ?? '');
     return AlertDialog(
-      title: Text(filename == null ? '修改日期' : '确认固件和日期'),
+      title: Text(
+        editing
+            ? '编辑变体'
+            : filename == null
+            ? '修改日期'
+            : '确认固件和日期',
+      ),
       scrollable: true,
       content: Form(
         key: _form,
@@ -1708,6 +2081,40 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (editing) ...[
+              TextFormField(
+                controller: _variant,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: '变体名称'),
+                validator: (value) => value!.trim().isEmpty ? '请输入变体名称' : null,
+              ),
+              if (widget.currentFilename case final current?)
+                SelectableText('保留的固件：$current'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: _picking ? null : _selectFirmware,
+                    child: const Text('选择替换固件'),
+                  ),
+                  if (_replacement != null)
+                    TextButton(
+                      onPressed: _picking
+                          ? null
+                          : () => setState(() {
+                              _replacement = null;
+                              _fileProblem = null;
+                            }),
+                      child: const Text('取消替换'),
+                    ),
+                ],
+              ),
+              if (_fileProblem case final problem?)
+                Text(
+                  problem,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
             if (filename != null) ...[
               TextFormField(
                 controller: filename,
@@ -1739,7 +2146,7 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
             ],
             TextFormField(
               controller: _controller,
-              autofocus: true,
+              autofocus: !editing,
               decoration: const InputDecoration(labelText: '版本日期（YYYYMMDD）'),
               inputFormatters: [
                 FilteringTextInputFormatter.digitsOnly,
@@ -1752,7 +2159,9 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
                 final previous = widget.productionVersion;
                 if (previous != null &&
                     (value.compareTo(previous) < 0 ||
-                        (value == previous && !widget.allowUnchangedDate))) {
+                        (value == previous &&
+                            (!widget.allowUnchangedDate ||
+                                _replacement != null)))) {
                   return 'main 的版本日期必须晚于 $previous。';
                 }
                 return null;
@@ -1767,7 +2176,10 @@ class _VersionDialogState extends State<FirmwareVersionDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('取消'),
         ),
-        FilledButton(onPressed: _save, child: const Text('保存')),
+        FilledButton(
+          onPressed: _picking ? null : _save,
+          child: Text(editing ? '保存草稿' : '保存'),
+        ),
       ],
     );
   }
@@ -1808,14 +2220,32 @@ class _PreviewDialogState extends State<_PreviewDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '${change.target.device} / ${change.target.variant}',
+              change.target.label,
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text(
-              '当前：${previous == null ? '新条目' : '${previous.version} · ${previous.filename}'}',
-            ),
-            Text('发布：${change.version} · ${preview.filename}'),
-            if (change.binaryId == null) const Text('仅修改日期，固件和更新说明不变。'),
+            if (change.kind.structural) ...[
+              Text(_changeSummary(change)),
+              for (final entry in preview.affectedEntries.entries)
+                Text('${entry.key}：${entry.value.filename}'),
+              if (change.kind.deletes) ...[
+                for (final filename
+                    in preview.affectedEntries.values
+                        .map((entry) => entry.filename)
+                        .toSet())
+                  Text(
+                    '${preview.removedPaths.contains('cyc/$filename') ? '删除固件' : '保留固件'}：$filename',
+                  ),
+              ] else
+                const Text('固件和更新说明不变。'),
+            ] else ...[
+              if (change.newName != null)
+                Text('发布名称：${change.destination.label}'),
+              Text(
+                '当前：${previous == null ? '新条目' : '${previous.version} · ${previous.filename}'}',
+              ),
+              Text('发布：${change.version} · ${preview.filename}'),
+              if (change.binaryId == null) const Text('固件和更新说明不变。'),
+            ],
             if (change.baseRevision != preview.revision)
               const Text('保存改动后分支已有变化。请以上方当前版本为准。'),
             if (preview.rollback)
@@ -1840,6 +2270,11 @@ class _PreviewDialogState extends State<_PreviewDialog> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: SelectableText(path),
+                  ),
+                for (final path in preview.removedPaths)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText('删除 $path'),
                   ),
               ],
             ),
