@@ -283,7 +283,6 @@ class FirmwareDesktopScaffold extends StatefulWidget {
     this.onPageChanged,
     this.appearance,
     this.updates,
-    this.onDrawerChanged,
   });
 
   final Widget body;
@@ -292,7 +291,6 @@ class FirmwareDesktopScaffold extends StatefulWidget {
   final ValueChanged<FirmwarePage>? onPageChanged;
   final Widget? appearance;
   final Widget? updates;
-  final ValueChanged<bool>? onDrawerChanged;
 
   @override
   State<FirmwareDesktopScaffold> createState() =>
@@ -314,7 +312,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
     }
   }
 
-  Widget _sidebar({required bool inDrawer}) => Builder(
+  Widget _sidebar() => Builder(
     builder: (context) {
       final theme = Theme.of(context);
       final colors = theme.colorScheme;
@@ -364,10 +362,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
                     enabled: widget.onPageChanged != null,
                     onTap: widget.onPageChanged == null
                         ? null
-                        : () {
-                            if (inDrawer) Scaffold.of(context).closeDrawer();
-                            widget.onPageChanged!(page);
-                          },
+                        : () => widget.onPageChanged!(page),
                   ),
                 const Divider(height: 28),
               ],
@@ -378,12 +373,7 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
                 leading: const Icon(Icons.manage_accounts_outlined),
                 title: const Text('Token 管理'),
                 enabled: widget.onManageToken != null,
-                onTap: widget.onManageToken == null
-                    ? null
-                    : () {
-                        if (inDrawer) Scaffold.of(context).closeDrawer();
-                        widget.onManageToken!();
-                      },
+                onTap: widget.onManageToken,
               ),
               const Divider(height: 28),
               if (widget.appearance case final appearance?) ...[
@@ -410,24 +400,13 @@ class _FirmwareDesktopScaffoldState extends State<FirmwareDesktopScaffold> {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 780;
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: colors.surface,
-      appBar: wide
-          ? null
-          : AppBar(
-              title: const Text(firmwareAppTitle),
-              backgroundColor: colors.surfaceContainerLow,
-            ),
-      drawer: wide ? null : Drawer(child: _sidebar(inDrawer: true)),
-      onDrawerChanged: widget.onDrawerChanged,
       body: Row(
         children: [
-          if (wide) ...[
-            SizedBox(width: 224, child: _sidebar(inDrawer: false)),
-            const VerticalDivider(width: 1),
-          ],
+          SizedBox(width: 224, child: _sidebar()),
+          const VerticalDivider(width: 1),
           Expanded(child: SafeArea(child: widget.body)),
         ],
       ),

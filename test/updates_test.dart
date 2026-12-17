@@ -289,13 +289,11 @@ void main() {
                 checksEnabled: true,
                 service: updates,
                 install: (_) async => installs++,
-                builder: (sidebar, progress, drawerChanged) =>
-                    FirmwareDesktopScaffold(
-                      onManageToken: null,
-                      updates: sidebar,
-                      onDrawerChanged: drawerChanged,
-                      body: progress ?? const SizedBox.shrink(),
-                    ),
+                builder: (sidebar, progress) => FirmwareDesktopScaffold(
+                  onManageToken: null,
+                  updates: sidebar,
+                  body: progress ?? const SizedBox.shrink(),
+                ),
               ),
             ),
           ),
@@ -386,10 +384,9 @@ void main() {
           checksEnabled: true,
           service: updates,
           install: (_) async => fail('No installer should be launched'),
-          builder: (sidebar, _, drawerChanged) => FirmwareDesktopScaffold(
+          builder: (sidebar, _) => FirmwareDesktopScaffold(
             onManageToken: null,
             updates: sidebar,
-            onDrawerChanged: drawerChanged,
             body: const SizedBox.shrink(),
           ),
         ),
@@ -428,9 +425,12 @@ void main() {
   );
 
   testWidgets(
-    'development builds show update controls but only report on a manual check',
+    'development update controls still display manual results after resizing',
     (tester) async {
       SharedPreferences.setMockInitialValues({'updates.checkOnStartup': true});
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
       var requests = 0;
       final updates = GitHubUpdates(
         MockClient((_) async {
@@ -447,10 +447,9 @@ void main() {
           checksEnabled: false,
           service: updates,
           install: (_) async => fail('No installer should be launched'),
-          builder: (sidebar, _, drawerChanged) => FirmwareDesktopScaffold(
+          builder: (sidebar, _) => FirmwareDesktopScaffold(
             onManageToken: null,
             updates: sidebar,
-            onDrawerChanged: drawerChanged,
             body: const SizedBox.shrink(),
           ),
         ),
@@ -459,11 +458,15 @@ void main() {
       final toggle = find.widgetWithText(SwitchListTile, '自动检查更新');
       final check = find.text('检查更新');
       for (final token in [_token, null]) {
+        tester.view.physicalSize = const Size(760, 600);
         await tester.pumpWidget(home(token));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), findsNothing);
         expect(requests, 0);
         expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+        expect(check, findsOneWidget);
+        tester.view.physicalSize = const Size(1000, 600);
+        await tester.pumpAndSettle();
         await tester.ensureVisible(check);
         await tester.tap(check);
         await tester.pumpAndSettle();

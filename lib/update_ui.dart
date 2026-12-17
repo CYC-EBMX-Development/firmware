@@ -25,12 +25,7 @@ class FirmwareUpdates extends StatefulWidget {
   final bool checksEnabled;
   final GitHubUpdates service;
   final Future<void> Function(DownloadedUpdate) install;
-  final Widget Function(
-    Widget sidebar,
-    Widget? progress,
-    ValueChanged<bool> drawerChanged,
-  )
-  builder;
+  final Widget Function(Widget sidebar, Widget? progress) builder;
 
   @override
   State<FirmwareUpdates> createState() => _FirmwareUpdatesState();
@@ -40,7 +35,6 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
   static const _preference = 'updates.checkOnStartup';
   bool _automatic = true;
   bool _saving = true;
-  bool _drawerOpen = false;
   bool _scheduled = false;
   bool _checking = false;
   bool _presenting = false;
@@ -165,7 +159,6 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
         _check(manual: false);
       } else if (_prompt &&
           !_presenting &&
-          !_drawerOpen &&
           !widget.busy &&
           ModalRoute.of(context)?.isCurrent != false) {
         _present();
@@ -512,12 +505,7 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
                   ],
                 ],
               ),
-              onTap: occupied
-                  ? null
-                  : () {
-                      if (_drawerOpen) Scaffold.of(context).closeDrawer();
-                      _check(manual: true);
-                    },
+              onTap: occupied ? null : () => _check(manual: true),
             ),
             if (_ready != null)
               ListTile(
@@ -526,7 +514,6 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
                 onTap: occupied
                     ? null
                     : () {
-                        if (_drawerOpen) Scaffold.of(context).closeDrawer();
                         setState(() {
                           _automaticPrompt = false;
                           _prompt = true;
@@ -567,7 +554,6 @@ class _FirmwareUpdatesState extends State<FirmwareUpdates> {
               ),
             )
           : null,
-      (opened) => setState(() => _drawerOpen = opened),
     );
   }
 }

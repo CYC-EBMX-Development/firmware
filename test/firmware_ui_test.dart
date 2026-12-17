@@ -423,11 +423,9 @@ void main() {
       expect(brightness(), Brightness.dark);
 
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(340, 500);
+      tester.view.physicalSize = const Size(800, 600);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byType(DrawerButton));
       await tester.pumpAndSettle();
       await select('浅色');
       expect(brightness(), Brightness.light);
@@ -588,7 +586,7 @@ void main() {
   );
 
   testWidgets(
-    'wide sidebar and narrow drawer show the package version without moving branch controls',
+    'the sidebar keeps its width, version and actions when the window resizes',
     (tester) async {
       PackageInfo.setMockInitialValues(
         appName: 'CYC Firmware Manager',
@@ -624,6 +622,9 @@ void main() {
       expect(find.text('版本升级'), findsNothing);
       final token = find.widgetWithText(ListTile, 'Token 管理');
       final main = find.text('main · 生产');
+      final sidebar = find.ancestor(of: token, matching: find.byType(ListView));
+      final sidebarWidth = tester.getSize(sidebar).width;
+      expect(sidebarWidth, 224);
       expect(tester.getCenter(token).dx, lessThan(tester.getCenter(main).dx));
       await tester.tap(token);
       await tester.tap(main);
@@ -631,29 +632,16 @@ void main() {
       expect(branch, FirmwareBranch.main);
       expect(tokenOpens, 1);
 
-      tester.view.physicalSize = const Size(340, 500);
+      tester.view.physicalSize = const Size(760, 600);
       await tester.pumpAndSettle();
       expect(main, findsOneWidget);
-      expect(token, findsNothing);
-      expect(
-        find.descendant(
-          of: find.byType(AppBar),
-          matching: find.text('CYC 固件管理器'),
-        ),
-        findsOneWidget,
-      );
-      await tester.tap(find.byType(DrawerButton));
-      await tester.pumpAndSettle();
+      expect(token, findsOneWidget);
       expect(find.text('2.7.4'), findsOneWidget);
-      expect(
-        find.descendant(of: find.byType(Drawer), matching: main),
-        findsNothing,
-      );
+      expect(tester.getSize(sidebar).width, sidebarWidth);
+      expect(tester.getCenter(token).dx, lessThan(tester.getCenter(main).dx));
       await tester.tap(token);
       await tester.pumpAndSettle();
       expect(tokenOpens, 2);
-      expect(token, findsNothing);
-      expect(find.byType(FirmwareBranchSelector), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

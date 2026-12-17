@@ -19,6 +19,10 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr DWORD kWindowStyle = WS_OVERLAPPEDWINDOW;
+constexpr int kDefaultDpi = USER_DEFAULT_SCREEN_DPI;
+constexpr int kMinimumContentWidth = 800;
+constexpr int kMinimumContentHeight = 600;
 
 /// Registry key for app theme preference.
 ///
@@ -37,6 +41,17 @@ using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 // scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+SIZE MinimumWindowSize(UINT dpi) {
+  const UINT effective_dpi = dpi == 0 ? kDefaultDpi : dpi;
+  const auto scale_dpi = static_cast<int>(effective_dpi);
+  RECT frame{0, 0, MulDiv(kMinimumContentWidth, scale_dpi, kDefaultDpi),
+             MulDiv(kMinimumContentHeight, scale_dpi, kDefaultDpi)};
+  if (!AdjustWindowRectExForDpi(&frame, kWindowStyle, FALSE, 0, effective_dpi)) {
+    OutputDebugStringW(L"Failed to calculate the minimum window frame.\n");
+  }
+  return {frame.right - frame.left, frame.bottom - frame.top};
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -134,26 +149,30 @@ bool Win32Window::Create(const std::wstring& title,
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  const double scale_factor = dpi == 0 ? 1.0 : dpi / 96.0;
+  const double scale_factor =
+      dpi == 0 ? 1.0 : static_cast<double>(dpi) / kDefaultDpi;
+  const auto minimum = MinimumWindowSize(dpi);
 
-  int width = Scale(size.width, scale_factor);
-  int height = Scale(size.height, scale_factor);
-  int x = Scale(origin.x, scale_factor);
-  int y = Scale(origin.y, scale_factor);
+  LONG width =
+      (std::max)(static_cast<LONG>(Scale(size.width, scale_factor)), minimum.cx);
+  LONG height =
+      (std::max)(static_cast<LONG>(Scale(size.height, scale_factor)), minimum.cy);
+  LONG x = Scale(origin.x, scale_factor);
+  LONG y = Scale(origin.y, scale_factor);
   MONITORINFO monitor_info = {};
   monitor_info.cbSize = sizeof(monitor_info);
   if (GetMonitorInfo(monitor, &monitor_info)) {
     const RECT& work = monitor_info.rcWork;
-    const int available_width = work.right - work.left;
-    const int available_height = work.bottom - work.top;
-    width = (std::min)(width, available_width);
-    height = (std::min)(height, available_height);
-    x = work.left + (available_width - width) / 2;
-    y = work.top + (available_height - height) / 2;
+    const LONG available_width = work.right - work.left;
+    const LONG available_height = work.bottom - work.top;
+    width = (std::clamp)(available_width, minimum.cx, width);
+    height = (std::clamp)(available_height, minimum.cy, height);
+    x = work.left + (std::max)(0L, (available_width - width) / 2);
+    y = work.top + (std::max)(0L, (available_height - height) / 2);
   }
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, x, y, width, height,
+      window_class, title.c_str(), kWindowStyle, x, y, width, height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -203,10 +222,21 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_GETMINMAXINFO: {
+      auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+      const auto minimum = MinimumWindowSize(GetDpiForWindow(hwnd));
+      limits->ptMinTrackSize.x = (std::max)(limits->ptMinTrackSize.x, minimum.cx);
+      limits->ptMinTrackSize.y = (std::max)(limits->ptMinTrackSize.y, minimum.cy);
+      return 0;
+    }
+
     case WM_DPICHANGED: {
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
+      const auto minimum = MinimumWindowSize(HIWORD(wparam));
+      LONG newWidth =
+          (std::max)(newRectSize->right - newRectSize->left, minimum.cx);
+      LONG newHeight =
+          (std::max)(newRectSize->bottom - newRectSize->top, minimum.cy);
 
       SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
                    newHeight, SWP_NOZORDER | SWP_NOACTIVATE);

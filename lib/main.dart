@@ -671,11 +671,8 @@ class _FirmwareHomeState extends State<FirmwareHome> {
       checksEnabled: kReleaseMode,
       service: _updates,
       install: _installUpdate,
-      builder: (updates, progress, drawerChanged) => _buildHome(
-        updates: updates,
-        updateProgress: progress,
-        drawerChanged: drawerChanged,
-      ),
+      builder: (updates, progress) =>
+          _buildHome(updates: updates, updateProgress: progress),
     );
   }
 
@@ -704,11 +701,7 @@ class _FirmwareHomeState extends State<FirmwareHome> {
     }
   }
 
-  Widget _buildHome({
-    Widget? updates,
-    Widget? updateProgress,
-    ValueChanged<bool>? drawerChanged,
-  }) {
+  Widget _buildHome({Widget? updates, Widget? updateProgress}) {
     final snapshot = _snapshot;
     final workspaceReady =
         _gitReady && (_identity != null || _offlineProblem != null);
@@ -720,7 +713,6 @@ class _FirmwareHomeState extends State<FirmwareHome> {
           : null,
       appearance: widget.appearance,
       updates: updates,
-      onDrawerChanged: drawerChanged,
       body: FirmwareNoticeArea(
         notices: _notices,
         body: Column(
