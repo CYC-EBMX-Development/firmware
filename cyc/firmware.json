@@ -1,9 +1,9 @@
 {
   "BONNELL805-x30": {
     "Normal": {
-      "latest": "20260618",
-      "url": "x30_Bonnell805_TEST_260617_V02.bin",
-      "md5": "5d418805f9d827fec3f899135c742720"
+      "latest": "20261217",
+      "url": "805_X30_261217_PRODUCTION.bin",
+      "md5": "a81a83bfcba36ac8061ab1247553abd7"
     }
   },
   "BONNELL902-x42": {
